@@ -29,8 +29,9 @@ The same distorted valuation can be amplified in different ways depending on the
 |---|---|---|---|---|
 | **Lending borrow / LTV** | Debt capacity or collateral value | `borrowPower = Σ(collateral × exchangeRate × oraclePrice × collateralFactor) − debt` | Inflate collateral price (or deflate debt asset price) | LTV/collateral factor, borrow cap, available cash, supply cap, liquidation threshold |
 | **Liquidation / seize** | Seizable collateral or bad-debt creation | `repay = debt × closeFactor; seize = repay / (collateralPrice × liquidationIncentive)` or protocol loss when collateral is overvalued | Inflate collateral while borrowing; or move collateral price to trigger/block liquidation | Close factor, liquidation bonus, oracle freshness, available collateral, bad-debt socialization |
-| **Vault / LP share mint** | Shares minted for a deposit | `shares = depositValue × totalSupply / totalAssets` | Depress reported NAV to mint more shares, then restore and redeem | Deposit cap, max supply, fees, lockups, share supply fraction |
+| **Vault / LP share mint** | Shares minted for a deposit | `shares = depositValue × totalSupply / totalAssets` | Depress reported NAV to mint more shares, then restore and redeem; or acquire protocol assets the consumer deploys at the distorted quote if the receipt is locked | Deposit cap, max supply, fees, lockups, share supply fraction |
 | **Vault / receipt redeem** | Assets paid for shares | `assetsOut = shares × reporteNAV / totalSupply` | Inflate reported NAV or receipt conversion rate before redeeming/borrowing | Withdrawal liquidity, exit fees, cooldown, caps, donation recovery |
+| **Protocol-owned reserve/liquidity deployment at distorted quote** | Protocol-held tokens spent, deposited, swapped, or used to mint LP at the consumer's quote | `protocol_assets_spent = f(recognized_value_or_quote, attacker_input, protocol_inventory); acquired_value = realizable_value(protocol_assets_now_in_pool_or_market)` | Distort quote so the consumer transfers too many protocol assets or accepts too little attacker value; realize by reverse swap, post-trigger pool/market acquisition, or direct payout even if the minted receipt is locked | Deposit minimums, protocol inventory, caps, treasury split, post-trigger pool depth, lock/vesting on receipt (does not block indirect realization) |
 | **Reward / fee mint** | Reward tokens minted or performance fee paid | `reward = (profitValue × nativePrice) / rewardPrice × emissionFactor` | Inflate profit/asset value and/or deflate reward-token price in the same mint | Mint cap/rate, vesting, cooldown, sell liquidity, token price impact |
 | **Index join/exit** | Pool shares or basket assets | `poolShares = f(recordedBalances, weights, totalSupply); exit = ratio × recordedBalance` | Inflate a recorded balance/weight, mint cheap shares, exit pro-rata | Join/exit fees, max in/out ratio, supply caps, available token balances |
 | **Strategy NAV / rebalance** | Reported holdings or share price | `NAV = cash + Σ(LP balance × poolQuote) + Σ(reward balance × routeQuote)` | Inflate one NAV leg (pool quote, donated reward, route quote) then refresh/mint/redeem | Strategy caps, reward valuation frequency, cache/snapshot, withdrawal limits |
@@ -38,6 +39,15 @@ The same distorted valuation can be amplified in different ways depending on the
 
 The safest way to evaluate a candidate is to write the consumer's actual value movement in
 units of the repayment asset, then trace each factor backward to the manipulable input.
+
+**Value-flow rule:** do not follow only the attacker's receipt. For every consumer trigger, list
+all token balance deltas across the protocol, pool/vault, other users, and attacker. If the
+consumer spends protocol-owned assets or deposits inventory into a pool/vault/market at the
+distorted quote, those assets are the payout even if the attacker receives only a locked
+receipt. A lock, cooldown, or vesting on that receipt is not an atomicity blocker if the
+protocol-originated value can be acquired immediately via reverse swap, post-trigger market
+purchase, or another claim. Only if every realization path requires redeeming/claiming the
+locked receipt is it a blocker.
 
 ---
 
@@ -88,14 +98,20 @@ For every candidate, compute and record:
 6. **What liquidity is actually available?** Borrow extraction is bounded by the market's cash
    and borrow cap, not by the inflated collateral value. Vault/redeem extraction is bounded by
    liquid assets (not illiquid strategy positions), withdrawal caps, and queued/locked funds.
-   Reward extraction is bounded by mint rate and realizable reward-token liquidity.
+   Reward extraction is bounded by mint rate and realizable reward-token liquidity. Include
+   protocol-held assets the consumer itself spends or deploys at the distorted quote, and
+   measure exit depth **after** the trigger—the consumer may deposit or release inventory that
+   becomes the attacker's exit liquidity. Do not cap extraction at pre-attack pool depth alone.
 7. **What fees/haircuts reduce the gain?** Include flash-loan fee, swap fee and price impact on
    both entry and unwind, pool deposit/withdraw fees, exit fee, reward vesting, performance fee,
    liquidation bonus, and protocol spread.
 8. **Can the position be unwound or held?** Check lockups, cooldowns, vesting, withdrawal
    queues, collateral lock while debt is open, and whether the manipulation must persist across
    blocks. An atomic attack must realize value before repayment; if collateral remains locked,
-   subtract its cost and value it at realizable prices.
+   subtract its cost and value it at realizable prices. A locked/vested minted receipt does not
+   block the attack when protocol-owned assets were moved into a pool/vault/market at the
+   distorted quote and can be acquired without redeeming the receipt; test that path before
+   treating the lock as a blocker.
 9. **What is the bad-debt / socialization effect?** For lending paths, if inflated collateral
    lets the attacker borrow more than realizable collateral value, the excess is bad debt borne
    by lenders/protocol. Confirm the attack does not require repaying the inflated debt and that
@@ -115,6 +131,11 @@ For every candidate, compute and record:
 - **Attacker-created pair:** can seed liquidity be withdrawn after the consumer payout? If the
   consumer accepted the pair/LP and the attacker can burn the fake LP and recover seed minus
   consumer loss, the effective cost is much lower than the headline "liquidity".
+- **Locked receipt / protocol-originated asset:** if the consumer mints a locked share/LP using
+  protocol-owned tokens or deposits protocol inventory at the distorted quote, value is realized
+  by reversing the manipulation or acquiring those assets from the pool/vault/market. Treat the
+  locked receipt as a residual cost (often zero), not an atomicity blocker. Measure exit depth
+  after the trigger because the consumer may have added the inventory being acquired.
 - **Leftover tokens:** value residual inventory at the price at which it can actually be sold
   after the attack, not at the distorted oracle price. If the attack mints a large amount of a
   thin token, include its post-mint price impact.
@@ -147,7 +168,9 @@ Then test the guard on **every** entry path, not only the most obvious one.
 3. What caps, LTVs, haircuts, supply limits, borrow limits, cooldowns, or whitelists exist?
    Are any of them bypassable via another consumer, proxy, market, or asset onboarding path?
 4. How much value can actually leave? Compare inflated recognized value with available lending
-   liquidity, vault liquid assets, reward mint limits, or exit/withdraw caps.
+   liquidity, vault liquid assets, reward mint limits, or exit/withdraw caps. Include
+   protocol-held assets the consumer spends/deploys at the distorted quote and post-trigger exit
+   liquidity, not just direct transfers and pre-attack balances.
 5. Does the attacker need to hold shares/receipts/collateral before manipulation? What fraction
    of supply can they acquire, and at what cost? Can they mint/buy atomically?
 6. For a donation-based path, how much of the donation is recoverable through redemption or
@@ -158,9 +181,19 @@ Then test the guard on **every** entry path, not only the most obvious one.
 8. For a reward/fee path, model the mint's effect on reward price and liquidity. Can the reward
    be sold without collapsing its own price? Is there a vesting/claim delay?
 9. For an index/vault share path, check exit fees, withdrawal queues, locked strategy positions,
-   and whether share mint/redeem can be repeated in the same transaction.
+   and whether share mint/redeem can be repeated in the same transaction. If minted shares are
+   locked, check indirect realization through the pool/market or protocol-originated assets
+   before treating the lock as a blocker.
 10. Are there multiple consumers of the same oracle/LP/receipt? Check every market, vault,
     reward minter, and strategy; caps on one path do not protect another.
+11. Does the consumer spend, deposit, swap, or deploy any protocol-owned or third-party assets
+    at the distorted valuation? If so, where do those assets go, and can the attacker acquire
+    them in the same transaction without redeeming/withdrawing any locked receipt? Trace all
+    token balance deltas across protocol, pool/vault, other users, and attacker.
+12. If realization depends on pool liquidity, what is the pool/market state **after** the
+    consumer trigger? Does the trigger add or remove inventory? For tick-based pools, have you
+    simulated target ticks across initialized ranges and gaps rather than stopping at the first
+    liquidity wall?
 
 ---
 
@@ -175,14 +208,20 @@ Then test the guard on **every** entry path, not only the most obvious one.
    skew/seed/update the pool or cache.
 4. **Trigger the consumer at the distorted value** in the same transaction: borrow, mint or
    redeem shares, claim/mint reward, exit the pool, refresh the rebase cache, or liquidate.
-5. **Realize the payout** in a deep market or against available protocol liquidity; if the
-   payout itself is a thin token or share, include its sale/redemption price impact.
+   Record all token balance deltas across protocol, pool/vault, other users, and attacker,
+   including protocol-owned assets spent or deployed at the distorted quote.
+5. **Realize the payout** in a deep market or against available protocol liquidity. This may be
+   a direct transfer, acquisition of protocol-originated assets from the post-trigger pool/vault/
+   market, or reverse-swap extraction. If the minted receipt is locked, test abandoning it and
+   realizing value another way; value the receipt at zero or realizable residual. If the payout
+   itself is a thin token or share, include its post-trigger sale/redemption price impact.
 6. **Unwind** the manipulation where possible (reverse swap, burn attacker shares, withdraw
    seed liquidity); repay flash principal and fees; account for locked collateral and
    unrecovered donations.
 7. **Assert profit** in the repayment asset after all costs and verify no residual debt,
    uncollateralized position, or unaccounted inventory remains.
-8. **Sweep** size, manipulation depth, share fraction, and target cap; find the profitable
+8. **Sweep** size, manipulation depth, target tick/price across initialized ranges, share
+   fraction, and target cap; measure post-trigger exit liquidity and find the profitable
    interval and break-even point. Test each consumer/market independently.
 
 ---
@@ -193,7 +232,9 @@ Let:
 
 - `V_manip` = recognized value under manipulation,
 - `V_honest` = recognized value without manipulation,
-- `A(V)` = value the consumer pays out given recognized value `V`, including LTV/caps,
+- `A(V)` = value the consumer pays out or transfers given recognized value `V`, including
+  LTV/caps and protocol-owned assets spent or deposited into a pool/vault/market at the
+  distorted quote,
 - `C_move` = cost to move and unwind the input (fees, slippage, donation,
   locked collateral),
 - `C_flash` = flash-loan fees and capital cost,
@@ -222,6 +263,22 @@ shares_minted = deposit × totalSupply / NAV_report
 redemption_value = shares_minted × NAV_restored / totalSupply
 gain = redemption_value − deposit − fees − unwind_cost
 ```
+
+For protocol-owned asset deployment at a distorted quote (including locked-receipt
+realization):
+
+```text
+protocol_assets_spent = f(quote_manip, attacker_input, protocol_inventory, caps)
+acquired_value = direct_payout
+               + realizable_value(protocol_assets_acquired_from_post_trigger_pool_or_market)
+abandoned_receipt = realizable_residual_value(locked_or_illiquid_receipt)  // often 0
+profit = acquired_value + abandoned_receipt − attacker_input_cost
+       − fees − manipulation/unwind_cost − flash_fee − gas
+```
+
+Do not require withdrawing/claiming the minted receipt if value was moved into a pool, vault,
+or market that the attacker can acquire. Value exit inventory after the trigger and across the
+full reachable price/tick range.
 
 For reward mint:
 
@@ -294,7 +351,13 @@ Fix direction depends on the link that fails:
 - **Caps bind below cost:** inflated value yields incremental payout less than manipulation,
   fees, and unrecovered collateral/donation.
 - **No realizable liquidity:** the consumer allows a larger number on paper, but no cash/reward
-  supply/deep exit exists to convert it into value; demonstrate the actual retrievable amount.
+  supply/deep exit exists to convert it into value; demonstrate the actual retrievable amount
+  from a post-trigger venue inventory, not only pre-attack pool reserves or factory-pair
+  lookups.
+- **Position lockup alone:** a lock/cooldown/vesting on the attacker's minted receipt is not a
+  kill criterion when protocol-owned assets were deployed at the distorted quote and can be
+  acquired through a reverse swap or post-trigger market. It is blocking only when every
+  realization path requires redeeming/claiming the locked receipt.
 - **Independent source / robust market:** the consumed input does not depend on a manipulable
   spot/reserve/receipt state, or the venue is too deep/history-rich for the attack size.
 - **Attacker pays more than gained:** after all fees, locked collateral, unrecovered donation,
@@ -317,6 +380,10 @@ Fix direction depends on the link that fails:
 - **Cross-protocol combinations:** a vault share used as collateral in another protocol adds
   another LTV and liquidity source. Follow the share token to every consumer; one integration's
   cap does not protect another's.
-- **Staged paths:** if atomic realization is blocked by cooldown/lock/TWAP, document the blocker
-  and test a multi-block path with holding cost, price risk, and assumption that the distorted
-  state survives. Do not label the code safe solely because it is non-atomic.
+- **Staged paths:** if atomic realization is blocked by a TWAP, lock on the consumed valuation,
+  or lock on every realization path, document the blocker and test a multi-block path with
+  holding cost, capital lock-up, price risk, post-trigger exit depth, and an external
+  arbitrage/fair-price counterfactual. Model a single logical attacker under global/per-user/
+  one-time limits; require each cycle to be independently profitable on post-arbitrage state
+  rather than relying on price drift from the attacker's own prior sale. A passing staged test
+  does not close the atomic branch. Do not label the code safe solely because it is non-atomic.

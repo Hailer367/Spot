@@ -12,7 +12,11 @@ consumer-first workflow in [`AGENTS.md`](AGENTS.md); the deep references are the
 - [ ] The valuation's lowest-level input is a DEX reserve, pool balance, LP/share rate, virtual
       price, tick/`slot0`, or internal pool state—not an independent feed.
 - [ ] I attempted the **flash-loan-funded atomic sequence** first and either ran it on a pinned
-      fork or documented the exact blocker.
+      fork or documented the exact blocker after checking receipt-lock vs value-lock and indirect
+      realization through protocol-owned assets.
+- [ ] I traced all token deltas caused by the consumer—not just the attacker's receipt—and
+      inventoried both flash and exit liquidity across venue architectures, not only factory
+      pairs.
 - [ ] Final profit is computed after flash fees, swap fees/slippage, join/exit fees, locked
       collateral, unrecovered donation, residual-inventory haircuts, and gas.
 - [ ] No incident names, dates, transaction hashes, attacker addresses, loss amounts, or
@@ -33,6 +37,9 @@ consumer-first workflow in [`AGENTS.md`](AGENTS.md); the deep references are the
 - [ ] Live state is recorded at the fork block: balances, reserves, totalSupply, share exchange
       rate, debt/cash/reserves, LTV/collateral factors, caps, pool depth, canonical pools, feed
       freshness, decimals.
+- [ ] Flash-liquidity and exit-liquidity venues are inventoried from on-chain balances/transfer
+      history for each required asset, covering pairwise pools, singleton/multi-pool managers,
+      vault-style lenders, periphery wrappers, and flash-accounting/swap-callback paths.
 - [ ] The candidate is in core scope, or the boundary reason is explicit (see
       [`BOUNDARIES.md`](BOUNDARIES.md)).
 
@@ -48,6 +55,9 @@ consumer-first workflow in [`AGENTS.md`](AGENTS.md); the deep references are the
       `balances(i)`, `slot0`, `getAmountsOut`, storage cache, feed answer, or accounting record.
 - [ ] Mutability is labeled honestly: atomic (same tx with flash liquidity), staged (blocks/time/
       keeper), admin-only, or not manipulable.
+- [ ] For every consumer trigger, all token balance deltas across protocol, pool/vault, other
+      users, and attacker are traced; protocol-owned assets spent/deployed at the distorted quote
+      and their destination are recorded.
 - [ ] Candidate card(s) and combined factors are noted for every row (`S01`–`S08`).
 - [ ] I did not stop at one consumer/market: all markets, assets, entry paths, and integrations
       sharing the valuation are listed.
@@ -106,6 +116,16 @@ Run all relevant cards; check the selector in [`patterns/README.md`](patterns/RE
       impact and any vesting/claim delay.
 - [ ] For liquidation/bad-debt paths: attacker profit or bad-debt socialization is demonstrated,
       not merely a health-factor change with no payout.
+- [ ] Protocol-owned reserve/liquidity deployment was checked: if the consumer spends or deposits
+      its own assets at the distorted quote, can the attacker acquire them by reverse swap,
+      post-trigger pool/market purchase, or direct payout without redeeming a locked receipt?
+- [ ] A lock/cooldown/vesting on the attacker's minted receipt was not treated as an atomicity
+      blocker until indirect realization was tested; the locked receipt is valued at zero or its
+      realizable residual.
+- [ ] Available exit liquidity is measured **after** the consumer trigger, including inventory
+      the consumer itself deposits or releases.
+- [ ] For tick-based pools, target ticks were simulated across initialized ranges and gaps, not
+      stopped at the first liquidity wall.
 - [ ] The same manipulated input was checked against **every** other consumer/market.
 
 ---
@@ -114,11 +134,19 @@ Run all relevant cards; check the selector in [`patterns/README.md`](patterns/RE
 
 - [ ] Real fork liquidity exists for the chosen provider(s), asset(s), and size; fees and callback
       semantics are verified.
+- [ ] Venue discovery is complete for both manipulation and repayment/exit assets, including
+      asset-holder/transfer-history sweeps and non-pairwise managers/vaults/wrappers; negative
+      results list venues checked, balances, and reasons.
 - [ ] Outer callback validates `msg.sender` and initiator/callback context.
 - [ ] Sequence ordering is explicit: pre-position → manipulate → trigger consumer → realize →
       unwind → repay.
 - [ ] The consumer reads the value **while distorted**; any required update/consult happens at the
       right time.
+- [ ] Sequence realization covers direct payout, protocol-originated asset acquisition from a
+      post-trigger pool/vault/market, or reverse-swap extraction as applicable; locked-receipt
+      abandonment was tested where relevant.
+- [ ] The PoC traces protocol/pool/vault/attacker token deltas and asserts post-trigger state and
+      exit inventory, not only the attacker's receipt.
 - [ ] Reentrancy locks, token approvals, fee-on-transfer/rebasing behavior, and non-standard ERC20
       quirks are handled.
 - [ ] Every flash loan is repaid (principal + fee) before its callback returns; multi-provider
@@ -137,15 +165,22 @@ Run all relevant cards; check the selector in [`patterns/README.md`](patterns/RE
 - [ ] Profit equation includes: consumer payout, residual value, recoverable donation/seed,
       flash fee, entry/exit swap fees and price impact, pool join/exit fees, unrecovered donation,
       locked collateral, gas.
-- [ ] Size sweep over flash size, manipulation size, donation/share fraction, and cycle count
-      shows the profitable interval, peak profit, and break-even point.
+- [ ] Size sweep over flash size, manipulation size/target tick across initialized ranges,
+      donation/share fraction, and cycle count shows the profitable interval, peak profit, and
+      break-even point.
+- [ ] Post-trigger exit liquidity and price impact are modeled, including assets the consumer
+      deposits or releases; extraction is not capped at pre-attack pool depth.
 - [ ] The binding cap/liquidity constraint at peak profit is identified.
-- [ ] Residual tokens are valued at post-attack exit prices, not at the manipulated oracle quote.
+- [ ] Residual tokens are valued at post-attack exit prices, not at the manipulated oracle quote;
+      locked receipts are valued at zero or documented realizable residual.
 - [ ] Gas is estimated from the fork run and converted to repayment asset.
 - [ ] Final assert: profit > 0 after all costs; all loans repaid; no residual debt; no unexpected
       leftover position.
 - [ ] If non-atomic, the blocker is exact and the staged test models block/time guards, holding
-      cost, price risk, and keeper/arbitrage risk. "Not atomic" alone is not a rejection.
+      cost, capital lock-up, price risk, post-trigger exit depth, an external arbitrage/fair-price
+      counterfactual, and a single attacker subject to global/per-user/one-time limits. Each
+      cycle is independently profitable on post-arbitrage state. "Not atomic" alone is not a
+      rejection.
 - [ ] If rejected, the reason is explicit: no consumer, guard covers all paths, liquidity/cap
       below break-even, or manipulation cost exceeds extraction.
 
@@ -175,9 +210,17 @@ Run all relevant cards; check the selector in [`patterns/README.md`](patterns/RE
 1. **No value-moving consumer identified** → complete the worksheet before reading more adapters.
 2. **Source read is an independent oracle with no DEX/reserve/spot path** → boundary/reject.
 3. **Manipulation is admin-only or cannot be touched in the same tx or staged window** →
-   document blocker; do not call it safe solely because atomic failed—evaluate staged only if a
-   plausible path exists.
+   document blocker; do not call it safe solely because atomic failed. A lock on the attacker's
+   minted receipt is not automatically an atomic blocker: trace protocol-owned value and test
+   indirect realization first, then evaluate staged only if a plausible path exists.
 4. **Consumer caps or available liquidity yield payout below all-in cost** → rejection; record
-   break-even size.
+   break-even size after measuring post-trigger liquidity and protocol-owned assets the consumer
+   can deploy.
 5. **PoC only works with fabricated state/capital or ignores fees/slippage** → invalid proof;
    fix the test before reporting.
+6. **Liquidity appears absent only on standard factory pools** → incomplete venue discovery;
+   sweep asset balances/transfer history and inspect singleton/multi-pool managers, vault lenders,
+   periphery wrappers, and flash-accounting/swap-callback paths for both borrow and exit assets.
+7. **Only a staged multi-cycle path is profitable while atomicity is unproven** → do not conclude
+   atomicity is blocked; re-check locked-receipt realization, post-trigger exit liquidity,
+   first-liquidity-wall capping, missing venue classes, and self-generated price drift.

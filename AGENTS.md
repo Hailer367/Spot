@@ -120,6 +120,15 @@ See [`BOUNDARIES.md`](BOUNDARIES.md) for the promotion/demotion rules and exampl
 9. **No mainnet transactions.** Use local fork tests only.
 10. **Use cards by invariant, not by symbol name.** A symbol like `getReserves` or
     `totalSupply` is a clue; match the actual equation and mutation path.
+11. **Follow protocol-owned value, not only the attacker's receipt.** When a consumer acts at a
+    distorted valuation, trace every asset whose ownership or location changes. A lock,
+    cooldown, or vesting on the attacker's minted share/LP does not make an attack non-atomic if
+    protocol-held assets were moved into a pool, vault, or market that the attacker can acquire
+    without redeeming that receipt.
+12. **Inventory venues by asset and architecture, not by factory registry.** Before concluding
+    flash or exit liquidity is unavailable, inspect on-chain balances and transfer history for
+    the required assets and cover pairwise pools, singleton/multi-pool managers, vault-style
+    lenders, periphery wrappers, and flash-accounting/swap-callback paths.
 
 ---
 
@@ -149,6 +158,10 @@ Before deep analysis, list:
 - **Live state:** token decimals, balances/reserves, totalSupply, share/exchange rate,
   debt/cash/reserves, LTV/collateral factors, caps/limits, pool depth, canonical pool
   addresses, feed freshness, fork block.
+- **Liquidity venues:** every contract holding material balances of the manipulation asset and
+  the repayment/exit asset, including pairwise pools, singleton/multi-pool managers,
+  vault-style lenders, routers/periphery wrappers, and protocol treasuries; record borrow/exit
+  feasibility, fees, and callback/accounting model.
 
 Output: a compact inventory table (contract → role; entrypoint → what value moves; asset/
 market → valuation source → live state).
@@ -182,6 +195,11 @@ Rules for the worksheet:
   (multiple blocks / keeper / time), admin-only, or not manipulable.
 - **Record live state early** and verify deployed code/config on the fork. A source repo may
   contain post-incident fixes, different deployments, or unverified branches.
+- **Trace ownership and location changes, not just transfers to the attacker.** For each
+  consumer trigger, list all token balance deltas across the protocol, pool/vault, other users,
+  and attacker. If the consumer spends protocol-owned assets or deposits them into a pool/vault
+  at the distorted quote, treat those assets as the payout even if the attacker receives only a
+  locked receipt.
 - **Do not start deep adapter/bytecode review until this worksheet covers all markets/assets.**
   After that, continue into the card passes and deep dives.
 
@@ -202,8 +220,14 @@ For each source in the worksheet:
 - Check **canonical venue assumptions:** factory pair lookup, address allowlist, route path,
   pool existence, liquidity minimums, and whether an attacker can create/choose a pair.
 - Check **consumer amplification:** direction of gain (price up or down), LTV/haircut,
-  caps, liquidity available to borrow/withdraw, supply share attacker can acquire, donation
-  recoverability, and exit liquidity.
+  caps, liquidity available to borrow/withdraw, assets the consumer itself spends or deploys
+  at the distorted valuation, supply share attacker can acquire, donation recoverability, and
+  exit liquidity measured after the trigger.
+- Check **post-trigger liquidity and price range:** a consumer action may release or deposit
+  protocol-owned inventory into the pool/market that becomes the attacker's exit liquidity. In
+  concentrated liquidity, the first initialized tick/liquidity boundary is a change in marginal
+  cost, not a hard ceiling; simulate cost and extractable value across the reachable tick range
+  until a real cap binds or marginal profit turns negative.
 - **Probe mutable factors before dismissing them.** Simulation or local-fork probes are
   required for any factor that depends on on-chain balances, supply, reserves, ticks, or
   cached state. Analytic reading alone is not enough.
@@ -227,18 +251,35 @@ the target. Cover all of `S01`–`S08`; do not stop after the first match.
 
 For every manipulable valuation path, follow [`FLASH_LOAN_ATTACK.md`](FLASH_LOAN_ATTACK.md):
 
-1. Choose flash provider(s) and repayment asset(s) from live fork liquidity.
-2. Pre-position receipt/collateral/LP shares if the attack needs them before manipulation.
-3. Manipulate the valuation input (swap/reserve move, add/remove liquidity, transfer/
+1. Inventory venues and verify live fork venues, fees, callback semantics, flash inventory for
+   manipulation-side assets, and exit liquidity for extracted assets (see `FLASH_LOAN_ATTACK.md`
+   §1). Do not stop at factory-pair registries.
+2. Choose flash provider(s) and repayment asset(s) from the verified venue inventory.
+3. Pre-position receipt/collateral/LP shares if the attack needs them before manipulation.
+4. Manipulate the valuation input (swap/reserve move, add/remove liquidity, transfer/
    donation, accounting sync, price cache/snapshot).
-4. Trigger the consumer at the distorted value.
-5. Realize value and unwind the manipulation where possible.
-6. Repay all flash loans + fees and assert profit after costs.
+5. Trigger the consumer at the distorted value. Record token balance deltas across the
+   protocol, pool/vault, other users, and attacker; do not assume the attacker's direct receipt
+   is the only payout.
+6. Realize value: direct payout, acquisition of protocol-owned or third-party assets that the
+   consumer moved into a pool/vault/market at the distorted quote, or reverse-swap extraction.
+   If the minted receipt is locked, test realizing value while abandoning it and value that
+   receipt at zero or its realizable residual value.
+7. Unwind the manipulation where possible.
+8. Repay all flash loans + fees and assert profit after costs.
 
-If an atomic attack is blocked, document the exact blocker (access control, multi-block
-TWAP, non-atomic keeper, lock/cooldown, insufficient same-tx liquidity, irrecoverable
-donation, cap) and then evaluate the staged path with the same rigor. Do not call a path
-"safe" merely because it is not atomic.
+Before treating a lock, cooldown, or vesting on a minted receipt as an atomicity blocker, check
+whether the consumer moved protocol-held or third-party value into a market where it can be
+acquired without redeeming that receipt. Only when every realization path requires the locked
+receipt is it an atomicity blocker. Before treating flash or exit liquidity as insufficient,
+complete the venue inventory in `FLASH_LOAN_ATTACK.md` §1 for both the manipulation asset and
+the repayment/exit asset. A missing factory pair is not a liquidity conclusion.
+
+If an atomic attack is still blocked, document the exact blocker (access control, multi-block
+TWAP, non-atomic keeper, lock on the consumed valuation or on every realization path,
+insufficient same-tx liquidity after venue discovery, irrecoverable donation, cap) and then
+evaluate the staged path with the same rigor. Do not call a path "safe" merely because it is
+not atomic.
 
 ### Step 5 — Build and debug the PoC
 
@@ -253,24 +294,35 @@ Minimum PoC requirements:
   scaffolding may fund gas/seed only and must be labeled; any state override invalidates
   the economic proof unless the finding is explicitly about a hypothetical configuration.
 - Assert pre/post values of every manipulated input and every consumer output.
+- Trace every consumer token delta across protocol, pool/vault, other users, and attacker.
+  Assert post-trigger pool/market state and any protocol-owned assets released or deployed by
+  the consumer, not only the attacker's receipt balance.
+- If the consumer mints a locked/vested/cooldown receipt, test the path without `withdraw` or
+  `claim` and check whether value can be realized through a pool, market, or protocol-owned
+  asset deployment. Value the abandoned receipt at zero or documented residual; a withdraw/
+  claim revert is not by itself an atomicity blocker.
 - Assert final profit in the repayment token **after** flash fees, swap fees, slippage,
   donations, locked collateral, and gas estimate.
 - Check that all flash loans are repaid, no residual debt remains, and leftover inventory is
   valued at realistic exit liquidity—not at the manipulated price.
-- Run sensitivity/size sweeps: vary flash size, swap size, slippage, and donation; find the
-  profitable range and the break-even point. Test close to caps/limits.
+- Run sensitivity/size sweeps: vary flash size, swap size, slippage, and donation; for
+  tick-based pools include target ticks across initialized ranges and gaps, not only up to the
+  first liquidity boundary. Find the profitable range and the break-even point. Test close to
+  caps/limits.
 
 ### Step 6 — Economics and report
 
 For every confirmed finding, report:
 
 - **Cards and evidence IDs:** `S0x`, `EV-xx` (mapping only in `SOURCES.md`).
-- **Consumer and equation:** exact function, token flow, and recognized-value formula.
+- **Consumer and equation:** exact function, token flow, and recognized-value formula,
+  including any protocol-owned or third-party assets the consumer spends or deploys at the
+  distorted quote and where those assets land.
 - **Manipulated factor(s):** lowest-level input and mutation path; whether atomic or staged.
-- **Flash-loan sequence:** provider(s), assets, callbacks, repayment, unwind.
+- **Flash-loan sequence:** venue inventory, provider(s), assets, callbacks, repayment, unwind.
 - **Proof:** test path, fork block, commands, result; label hypotheses clearly.
-- **Economics:** cost breakdown, profit equation, break-even size, max extractable, residual
-  inventory/locked collateral assumptions, sensitivity.
+- **Economics:** cost breakdown, profit equation, break-even size, max extractable, post-trigger
+  exit liquidity, residual inventory/locked collateral assumptions, sensitivity.
 - **Cap/guard coverage:** what is capped, what path bypasses it, and residual risk.
 - **Fix direction:** independent price source, longer TWAP with cardinality/liquidity
   checks, internal accounting instead of live balances, donation-resistant share pricing,
@@ -292,9 +344,11 @@ Before spending time on a deep PoC, answer these five questions:
 2. **What exact state variable can I move?** If it is an independent feed, admin-only, or
    time-averaged with real manipulation cost, move to the boundary note.
 3. **Can I move it atomically with flash liquidity?** If yes, design the callback sequence
-   now. If no, state the blocker and try staged.
+   now. If no, verify venue discovery and test whether a lock on the attacker's receipt also
+   locks the value before declaring an atomicity blocker; then try staged.
 4. **Who pays for the distortion and who receives the gain?** Check direction, LTV,
-   cap, share fraction, donation recoverability, and exit liquidity.
+   cap, share fraction, protocol-owned assets spent/deployed, post-trigger exit liquidity,
+   and donation recoverability.
 5. **Does the profit survive all fees and realizable prices?** If not, it is a hypothesis
    or a rejection—not a finding.
 

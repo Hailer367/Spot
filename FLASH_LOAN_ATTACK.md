@@ -46,6 +46,33 @@ borrowed through a second callback. Whatever route is used, include its acquisit
 price impact in the economics. An atomic attack must not rely on owning a position that cannot be
 acquired atomically unless the proof explicitly models the holding cost and market risk.
 
+### Venue-discovery protocol (required before concluding "no liquidity")
+
+A factory registry is not a complete liquidity inventory. For every asset the attack must borrow
+or sell, enumerate candidate venues from on-chain state at the pinned fork:
+
+1. **Asset-holder and transfer-history sweep.** Query token balances and relevant transfer logs
+   for the manipulation asset, repayment asset, and extracted asset. Identify pools, pool
+   managers, vaults, routers/periphery helpers, wrappers, lending markets, and protocol
+   treasuries holding material balances.
+2. **Architecture coverage.** Inspect pairwise pools, concentrated-liquidity pools,
+   singleton/multi-pool managers with shared accounting, vault-style single- and multi-asset
+   flash lenders, ERC-3156 lenders, and contracts that allow inventory to be borrowed through
+   swap callbacks or temporary accounting (`lock`/`unlock`, flash accounting, or equivalent).
+3. **Usability, not just balance.** For each candidate, verify on the fork whether the balance is
+   genuinely available to the attack: borrow/swap entrypoint, asset support, fee, callback and
+   repayment semantics, initiator/caller checks, utilization or pause constraints, and whether a
+   flash-accounting path can settle the debt in the same transaction.
+4. **Bidirectional inventory.** Track flash inventory for manipulation-side assets separately
+   from exit liquidity for extracted assets. A provider that lends only one side can still be
+   useful when nested with a swap or another lender; an exit venue may have no direct flash API
+   but can absorb extracted assets after the trigger.
+5. **Record the negative result.** List every venue class/address checked, asset balance found,
+   and reason it was ruled out (not borrowable, insufficient after fees, wrong asset, callback
+   incompatible, paused, etc.). "No standard factory pool has liquidity" is not a finding.
+   Treat liquidity as insufficient only after this sweep and after checking nested-provider and
+   swap-inventory routes.
+
 ---
 
 ## 2. Atomic attack loop
@@ -72,7 +99,12 @@ Design every candidate as the same ordered transaction:
 4. Realize value:
      - swap received assets into the repayment asset at realizable depth
      - redeem/burn minted shares or seed liquidity where possible
-     - record all residual inventory and locked collateral
+     - acquire protocol-owned or third-party assets that the consumer moved into a pool,
+       vault, or market at the distorted quote
+     - reverse-swap / arbitrage the manipulated pool where the consumer's action created or
+       enlarged the exit inventory
+     - record all residual inventory and locked positions; a locked minted receipt is a
+       residual cost, not proof that value cannot be realized
 5. Unwind the manipulation where recoverable:
      - reverse swaps, remove seed liquidity, recover donation via owned shares
 6. Repay every flash loan and fee
@@ -83,6 +115,15 @@ Design every candidate as the same ordered transaction:
 
 - **Read before unwind:** confirm the consumer has already consumed the distorted value before
   reversing the swap or restoring the pool.
+- **Receipt lock vs value lock:** a cooldown, vesting schedule, or LP lock on the attacker's
+  minted receipt blocks redeeming that receipt, not necessarily the attack. If the consumer
+  spent protocol-owned assets or deposited inventory into a pool/vault/market at the distorted
+  quote, test immediate acquisition/reverse-swap realization while abandoning the locked
+  receipt. Only if every realization path requires the locked receipt is it an atomicity
+  blocker.
+- **Use post-trigger liquidity:** the consumer trigger can itself deposit, release, or rebalance
+  assets into the pool/market. Measure exit inventory and price impact after step 3, not only
+  from pre-attack reserves.
 - **Reentrancy locks:** do not call a protocol function that shares a non-reentrant lock with the
   function that opened the callback unless the protocol is designed for it. Use a helper/exploiter
   contract if the consumer and the position must be separate addresses.
@@ -151,12 +192,19 @@ are in the corresponding card.
 
 1. Flash-borrow one or both pool tokens.
 2. Swap through the CL pool to move `sqrtPriceX96`/tick (or use a flash callback that temporarily
-   alters pool state).
-3. Deposit into or withdraw from the LP vault at the distorted `slot0` valuation, or trigger the
-   consumer that reads `getTotalAmounts()`/`slot0`.
-4. Restore the price by reversing the swap, redeem the mispriced shares/LP, repay.
-5. Check the vault's deposit ratio checks, price-deviation checks, `inMin`/`outMin`, and supply
-   caps at the candidate size.
+   alters pool state). Simulate across initialized tick ranges and gaps; the first liquidity
+   wall changes marginal cost, not necessarily the maximum reachable price.
+3. Trigger the consumer at the distorted `slot0` valuation: deposit/withdraw LP, or call the
+   consumer that reads `getTotalAmounts()`/`slot0`. Record all token deltas across protocol,
+   pool/vault, and attacker. The consumer may spend protocol-owned assets or mint LP at the
+   distorted quote.
+4. Realize value: if the consumer deposited/released protocol-owned assets into the pool/vault,
+   reverse the price move and acquire those assets as exit inventory. Do not assume the attacker
+   must redeem/withdraw its own minted receipt. If a receipt is locked, test abandoning it and
+   realizing value through the pool/market/vault instead.
+5. Restore the price / unwind where possible, repay flash liquidity, and check the vault's
+   deposit ratio checks, price-deviation checks, `inMin`/`outMin`, and supply caps at the
+   candidate size.
 
 ### `S05` — Share / NAV / receipt rate and donation
 
@@ -500,10 +548,23 @@ contract ForkAttackTest is Test {
 - **Separate adoption cost from attack cost:** if the attacker needs shares/collateral, acquire
   them with real funds or flash liquidity inside the test and include the cost.
 - **Trace, don't guess:** use `forge test -vvvv` to verify every token transfer and state change.
+- **Trace all affected balances:** for the consumer trigger, record token deltas for the
+  protocol, pool/vault, other users, and attacker. Assert post-trigger pool/market state and any
+  protocol-owned assets spent, released, or deployed by the consumer, not just the attacker's
+  receipt balance.
+- **Test locked-receipt abandonment:** if the consumer mints a locked/vested/cooldown receipt,
+  run the attack without `withdraw` or `claim` and determine whether value can be realized
+  through a pool, market, or protocol-owned asset deployment. Value the abandoned receipt at
+  zero or documented residual. A withdraw/claim revert is not by itself an atomicity blocker.
+- **Record venue-discovery evidence:** include the asset-holder sweep, venue architecture
+  classes checked, candidate balances/borrowability, fees, callback model, and exit venues.
+  Failure to find a pair in standard factory registries is not a failed liquidity search.
 - **Test each entry path independently:** deposit, mint, transfer, proxy deposit, direct pool
   join/exit, and each consumer/market.
-- **Sweep sizes:** parameterize flash size, swap size, donation, share fraction, and cycle count.
-  Find the maximum profit and break-even point. Do not report only the best-case constant input.
+- **Sweep sizes:** parameterize flash size, swap size, donation, share fraction, cycle count,
+  and—for tick-based pools—target ticks across initialized ranges and gaps. Find the maximum
+  profit and break-even point. Do not report only the best-case constant input or stop at the
+  first liquidity wall.
 
 ---
 
@@ -543,6 +604,15 @@ contract ForkAttackTest is Test {
   the consumer call. Assert the direction matches the consumer's payout logic.
 - Confirm the consumer actually reads the manipulated state at the trigger block; a cached value
   may require an explicit update or a prior block.
+- Trace every token balance delta caused by the consumer across protocol, pool/vault, other
+  users, and attacker; compare actual transfers to emitted events and return values. Check
+  whether protocol-owned assets were spent or deployed at the distorted quote and where they
+  landed.
+- Measure exit liquidity **after** the trigger. A consumer action can release or deposit assets
+  into the pool/market and increase the inventory available to the attacker.
+- Do not require withdrawing or claiming a newly minted receipt to prove realization. If the
+  receipt is locked, test abandoning it and acquiring the value through the pool/market or
+  protocol-originated assets instead.
 - Check all caps and guards at the candidate size: LTV, borrow cap, supply cap, deposit cap,
   reward rate, withdraw limit, cooldown, pause, whitelist, min/max trade ratios, and oracle
   deviation threshold.
@@ -564,7 +634,11 @@ contract ForkAttackTest is Test {
 | Price didn't move | Wrong pool/pair, small trade vs reserves, oracle reading cached/TWAP state, or manipulation undone too early |
 | Consumer reverted on cap/guard | Try smaller size, alternate market/entry path, or check if cap is absolute vs per-user |
 | Consumer paid less than expected | Wrong direction, LTV/haircut, cap binding, share fraction too small, or price impact on sale |
-| Assertion shows no profit | Unwind cost/price impact, unrecovered donation, locked collateral, or misvalued residual inventory |
+| Assertion shows no profit | Unwind cost/price impact, unrecovered donation, locked collateral, post-trigger exit liquidity, or misvalued residual inventory |
+| `withdraw`/`claim` reverts due to lock/cooldown/vesting | Do not classify as an atomicity blocker yet. Trace assets the consumer spent or moved at the distorted quote and test reverse-swap or pool/market acquisition without redeeming the locked receipt |
+| No flash/exit liquidity found on standard factory pools | Incomplete venue discovery. Sweep token balances/transfer history for both assets and inspect singleton/multi-pool managers, vault lenders, periphery wrappers, and swap-callback/flash-accounting paths |
+| Only profitable after time warp or repeated cycles | Suspect wrong realization path, missing post-trigger exit inventory, or self-generated price drift. Re-check the atomic path and model external arbitrage between blocks |
+| Profit capped at pre-attack pool depth or first tick boundary | Consumer may inject protocol-owned inventory into the pool, and CL liquidity walls change marginal cost rather than being hard limits. Simulate post-trigger state and sweep across initialized ticks |
 | Test works only after `deal`/`vm.store` | Invalid proof; remove fabrication and re-prove with real capital/state |
 
 ### 5.5 Trace checklist
@@ -575,10 +649,13 @@ Use `forge test --match-test <name> -vvvv` and inspect:
 2. Every approval/transfer and balance delta on the attacker contract.
 3. Manipulation call(s) and the affected pool/oracle storage.
 4. Oracle/valuation return value at the consumer call.
-5. Consumer payout transfers and share/debt/collateral state changes.
-6. Unwind calls and their price impact/fees.
-7. Flash repayment and final token balances.
-8. Any leftover debt, collateral, shares, or tokens.
+5. All token balance deltas caused by the consumer across protocol, pool/vault, other users, and
+   attacker, including protocol-owned assets spent or deployed and post-trigger pool/market
+   inventory.
+6. Consumer payout transfers and share/debt/collateral state changes.
+7. Unwind calls and their price impact/fees.
+8. Flash repayment and final token balances.
+9. Any leftover debt, collateral, shares, locked receipts, or tokens.
 
 Add temporary `console2.log`/events around each step, then remove or keep them behind a debug
 flag. Do not rely on a single end balance when the transaction moves multiple tokens or leaves
@@ -602,7 +679,9 @@ C_pool   = join/exit/deposit/withdraw/stability fees
 D        = donation or direct transfer used to move valuation
 r        = fraction of D recoverable by the attacker (via owned shares, redemption, etc.)
 L        = realizable value of collateral/assets left locked or unsold
-E        = realizable value extracted from the consumer (payout minus cost of any repayment token spent)
+E        = realizable value extracted through the consumer: direct payout, protocol-owned or
+           third-party assets the consumer moved into a pool/vault/market and the attacker
+           acquired, and reverse-swap extraction, minus any repayment token spent
 G        = gas cost in repayment asset
 R        = residual inventory marked at realizable exit price
 ```
@@ -654,6 +733,25 @@ For a donation/NAV-inflation redeem, compute the attacker's share of total suppl
 the donation raises backing by `D`, of which the attacker can recover at most `s * D` through
 redemption, while the remaining `(1 - s) * D` is unrecovered cost.
 
+If the minted shares/LP are locked or the consumer spends protocol-owned assets, do not require
+redemption of the attacker's receipt to realize value. Use the protocol-owned asset deployment
+form below and value the locked receipt only at its realizable residual (often zero).
+
+**Protocol-owned asset deployment at distorted quote (including locked-receipt realization):**
+
+```text
+protocol_assets_spent = f(quote_manip, attacker_input, protocol_inventory, caps)
+acquired_value        = direct_payout
+                      + realizable_value(protocol_assets_acquired_from_pool_or_market)
+abandoned_receipt     = realizable_residual_value(locked_or_illiquid_receipt)  // often 0
+profit                = acquired_value + abandoned_receipt - attacker_input_cost
+                      - fees - manipulation/unwind cost - flash_fee - gas
+```
+
+The attacker input can be small relative to the protocol assets the consumer deploys at the
+distorted quote. Measure the exit market after the trigger, because the consumer may itself add
+the inventory the attacker later acquires.
+
 **Reward mint (profit/reward price distortion):**
 
 ```text
@@ -698,6 +796,11 @@ profit        = redeem_value - deposit_value_honest - fees - flash_fee
                 - swap/unwind cost - gas
 ```
 
+If the minted position or shares are locked, do not require withdrawal/redeem to realize value.
+Use the protocol-owned asset deployment form above: the consumer may mint LP or deploy its own
+tokens at the distorted quote, and the attacker realizes value by acquiring those assets through
+a reverse swap or other post-trigger exit market while abandoning the locked receipt.
+
 ### 6.3 Size sweeps and break-even
 
 For each candidate, run a grid over:
@@ -705,16 +808,20 @@ For each candidate, run a grid over:
 - flash loan size (multiple providers/assets if needed);
 - manipulation swap size and number of chunks (to respect per-trade max-in ratios or price
   impact limits);
+- target price/tick across initialized liquidity ranges and gaps, not only up to the first
+  liquidity wall;
 - donation size (for donation/NAV paths);
 - share/collateral fraction acquired;
 - number of consumer calls or join/exit cycles;
-- exit venue and slippage assumptions.
+- post-trigger exit venue depth, including assets deposited or released by the consumer, and
+  slippage assumptions.
 
 Record for each point:
 
 ```text
-size, profit, gas, flash_fee, manipulation_cost, unwind_cost, unrecovered_cost,
-available_liquidity, cap_binding, consumer_payout, residual_inventory_value
+size, target_price_or_tick, profit, gas, flash_fee, manipulation_cost, unwind_cost,
+unrecovered_cost, post_trigger_exit_liquidity, cap_binding, consumer_payout,
+protocol_assets_deployed, residual_inventory_value
 ```
 
 Report:
@@ -743,43 +850,75 @@ Report:
 ## 7. When atomicity is blocked
 
 If the single-transaction sequence fails, classify the blocker precisely before moving to a
-staged test:
+staged test.
+
+**First separate a receipt lockup from a value lockup.** A cooldown, vesting schedule, or LP lock
+on the attacker's minted receipt blocks redemption of that receipt, but not necessarily the
+attack. If the consumer spent protocol-owned assets or deposited inventory into a pool, vault, or
+market at the distorted quote, test immediate reverse-swap, pool, or market acquisition while
+abandoning the locked receipt. Only if every realization path requires redeeming or claiming the
+locked receipt is it an atomicity blocker.
+
+Classify the remaining blocker:
 
 - **Hard blocker:** access control, admin-only mutation, pause, whitelist, or a value read that
   cannot change in the same block.
 - **Economic blocker:** manipulation cost exceeds maximum extractable value at all feasible sizes
   given caps and available liquidity. Record the break-even graph; this is a rejection unless a
   combined factor changes the economics.
-- **Atomicity blocker:** state does not update until a later block (TWAP window, cooldown, epoch,
-  keeper cadence, oracle update interval, lockup). Test the staged path with:
+- **Atomicity blocker:** state does not update until a later block (TWAP window, epoch, keeper
+  cadence, oracle update interval, or a lock on the consumed valuation/on every realization
+  path). Test the staged path with:
   - exact block/time advancement in the fork (Foundry block/timestamp cheatcodes) modeled against
     the actual on-chain guard;
   - cost of holding the manipulation across blocks (flash loans cannot be rolled over free;
-    include spot/perp hedge cost or price risk);
-  - risk that other actors arbitrage/restore the pool or trigger the oracle first;
+    include spot/perp hedge cost, capital lock-up, and price risk);
+  - an external fair-price/arbitrage counterfactual at each block/cycle: other actors can restore
+    the pool or consume the distorted state, so do not assume a price move caused by the
+    attacker's own prior sale persists;
+  - each cycle independently profitable on post-arbitrage state, not dependent on endogenous
+    price drift created by earlier cycles;
+  - a single logical attacker subject to global, per-user, and one-time restrictions; fresh
+    addresses only if their funding and gas costs are explicitly modeled;
   - whether the attacker must hold capital across blocks and whether liquidation/bad debt still
     realizes at the end;
+  - post-trigger exit depth and realistic sale/withdrawal price impact;
   - if a third-party keeper/update is required, simulate its exact authorization and timing.
 
-If atomicity is blocked only because the PoC picked the wrong provider, wrong asset, or insufficient
-liquidity, resolve that first. Never call a path "safe" solely because the first atomic test
-reverted.
+Before running the staged fallback, confirm you have completed venue discovery for both the
+manipulation and exit assets, checked whether the lock is on the receipt rather than the value,
+measured post-trigger exit liquidity, and explored the price range beyond the first liquidity
+boundary. If atomicity failed only because the PoC picked the wrong provider, missed a venue
+architecture, assumed the receipt was the only realization path, or stopped at the first tick
+wall, resolve that first. A passing staged test does not close the atomic branch. Never call a
+path "safe" solely because the first atomic test reverted.
 
 ---
 
 ## 8. PoC completion checklist
 
 - [ ] Fork block pinned and source/config verified against deployed bytecode.
+- [ ] Venue inventory covers asset-holder sweep and pairwise pools, singleton/multi-pool
+      managers, vault lenders, periphery wrappers, and flash-accounting/swap-callback paths for
+      both manipulation and exit assets; ruled-out venues list balances and reasons.
 - [ ] Flash provider(s) and repayment asset chosen from real fork liquidity.
 - [ ] Outer callback authenticates caller and initiator.
 - [ ] Manipulation step changes the exact tracked valuation input.
 - [ ] Consumer trigger reads the distorted value at the right moment and direction.
-- [ ] Payout converted to repayment asset at realistic depth.
+- [ ] Token deltas traced across protocol, pool/vault, other users, and attacker; post-trigger
+      pool/market inventory and protocol-owned assets spent/deployed are measured.
+- [ ] If a receipt is locked, attack tested without withdrawing/claiming it; indirect realization
+      through protocol-originated assets/reverse swap checked; locked receipt valued at zero or
+      documented residual.
+- [ ] Payout converted to repayment asset at realistic post-trigger depth.
 - [ ] Manipulation unwound where possible; recovered amounts and leftover position measured.
 - [ ] Every flash loan repaid with fees before callback returns.
 - [ ] Final profit > 0 after all fees, slippage, locked collateral, unrecovered donation, and gas.
-- [ ] Size sweep and break-even recorded; caps/guards checked at the tested size.
+- [ ] Size/target-tick sweep and break-even recorded, including beyond the first liquidity wall;
+      caps/guards checked at the tested size.
+- [ ] If staged: external arbitrage/fair-price counterfactual modeled and a single attacker is
+      held to global/per-user/one-time limits.
 - [ ] No fabricated capital/valuation state; any test-only seed or gas funding is labeled.
-- [ ] Residual debt, collateral, shares, and inventory checked and accounted for.
+- [ ] Residual debt, collateral, shares, locked receipts, and inventory checked and accounted for.
 - [ ] Result recorded with `EV-xx`/`S0x` references and source file/function evidence; no incident
       metadata in operational findings.
