@@ -1,0 +1,785 @@
+# Flash-Loan-First Atomic Attack Guide
+
+Use this guide after the valuation-surface worksheet in [`AGENTS.md`](AGENTS.md) has identified a
+value-moving consumer and a manipulable DEX-reserve or pool-derived input.
+
+**Rule:** attempt the single-transaction, flash-loan-funded path first. Prove it on a pinned fork
+or identify the exact blocker. Only then fall back to a staged/multi-block simulation with
+holding cost, price risk, and time-dependent guards modeled explicitly. See
+[`CHECKLIST.md`](CHECKLIST.md) for the quick pass and [`SOURCES.md`](SOURCES.md) for provenance
+IDs used by the pattern cards.
+
+---
+
+## 1. Flash-liquidity inventory
+
+Before writing the PoC, record live fork liquidity for every candidate provider:
+
+- supported loan assets and maximum available amount;
+- fee (premium/percentage or pair fee formula) and whether it is charged on principal only;
+- whether the provider supports multiple assets in one call and whether the same callback receives
+  all of them;
+- whether repayment must be in the same asset or may be in the paired asset;
+- callback name/signature and caller authentication requirement;
+- whether the lender has a reentrancy lock that the target protocol also uses or that blocks
+  re-entering the same pool;
+- whether the pool has a minimum/maximum, paused state, or liquidity utilization constraint.
+
+| Provider class | Initiation pattern | Callback | Repayment shape | Key checks |
+|---|---|---|---|---|
+| V2-style pair flash swap | `pair.swap(amount0Out, amount1Out, to, data)` | `uniswapV2Call(address,uint,uint,bytes)` | Transfer principal + fee to the pair by end of callback; typically repay in either pair token | Caller must be the pair; amount must match requested output; $K$ invariant after repayment; pair fee applies |
+| V3-style pool flash | `pool.flash(amount0, amount1, recipient, data)` | `uniswapV3FlashCallback(uint fee0, uint fee1, bytes)` | Transfer principal + fee per token to the pool | Caller must be the pool; fee = token amount × pool fee tier / 1e6; both tokens usually repaid in kind |
+| Aave-style multi-asset flash | `pool.flashLoan(receiver, assets, amounts, modes, onBehalfOf, params, referralCode)` | `executeOperation(address[],uint256[],uint256[],address,bytes)` | Approve/transfer principal + premium to the pool | Caller must be the pool; `initiator` must be this contract; modes may allow debt rollover—prefer closed modes for atomic proof |
+| Aave-style single-asset flash | `pool.flashLoanSimple(receiver, asset, amount, params, referralCode)` | `executeOperation(address asset, uint amount, uint premium, address initiator, bytes params)` | Approve/transfer amount + premium | Same caller/initiator checks |
+| Balancer-style vault flash | `vault.flashLoan(recipient, tokens, amounts, userData)` | `receiveFlashLoan(IERC20[] tokens, uint[] amounts, uint[] feeAmounts, bytes userData)` | Transfer amounts + fees back to vault | Caller must be the vault; fee may be zero or configured—verify on fork; tokens array uses the vault's token type |
+| ERC-3156 flash lender | `lender.flashLoan(receiver, token, amount, data)` | `onFlashLoan(address initiator, address token, uint amount, uint fee, bytes data)` | `approve(lender, amount + fee)` before returning the magic value | Verify lender returns/expects the ERC-3156 success hash; caller must be the lender |
+| Other liquidity-pool flash loans | Provider-specific | Provider-specific | Provider-specific | Verify asset coverage, fee, and whether flash liquidity is available at the fork block |
+
+**Choosing the outer loan:** if the attack needs two assets that no single provider holds in
+sufficient size, use the provider whose callback can enclose a second flash loan. Repay the inner
+loan inside its own callback; repay the outer loan at the end. Keep a small buffer for fee
+rounding and slippage.
+
+**Pre-positioning:** shares, collateral, or approvals that must exist before manipulation can be
+acquired in the same transaction (before the swap/donation), acquired in a prior block, or
+borrowed through a second callback. Whatever route is used, include its acquisition cost and any
+price impact in the economics. An atomic attack must not rely on owning a position that cannot be
+acquired atomically unless the proof explicitly models the holding cost and market risk.
+
+---
+
+## 2. Atomic attack loop
+
+Design every candidate as the same ordered transaction:
+
+```text
+[optional pre-position]
+1. Borrow flash liquidity (outer callback opens)
+2. Move the valuation input:
+     - swap/skew reserves or StableSwap balances
+     - deposit/withdraw liquidity to move price, supply, or tick
+     - direct transfer / donation / forced transfer
+     - sync/gulp/weight update
+     - refresh/flush a cached rate or seed/update a cumulative oracle
+     - create/seed a thin pair or push a fixed route
+3. Trigger the consumer while the input is distorted:
+     - borrow / liquidate / seize
+     - mint or redeem shares / LP / receipt
+     - join/exit an index pool
+     - claim or mint rewards/fees
+     - swap or settle at the quoted rate
+     - refresh/read a strategy NAV
+4. Realize value:
+     - swap received assets into the repayment asset at realizable depth
+     - redeem/burn minted shares or seed liquidity where possible
+     - record all residual inventory and locked collateral
+5. Unwind the manipulation where recoverable:
+     - reverse swaps, remove seed liquidity, recover donation via owned shares
+6. Repay every flash loan and fee
+7. Assert final profit and invariants
+```
+
+### Ordering constraints to check
+
+- **Read before unwind:** confirm the consumer has already consumed the distorted value before
+  reversing the swap or restoring the pool.
+- **Reentrancy locks:** do not call a protocol function that shares a non-reentrant lock with the
+  function that opened the callback unless the protocol is designed for it. Use a helper/exploiter
+  contract if the consumer and the position must be separate addresses.
+- **Oracle/update timing:** if a consumer requires a stateful `update()`/`consult()` before reading,
+  call it while distorted. If it requires elapsed time or a prior block, the path is staged unless
+  the window can be satisfied inside the same transaction by existing history.
+- **Same-block smoothness:** if a vault share mint reads `totalAssets` before the deposit is
+  accounted for and the consumer updates supply afterward, check the exact ordering in the deposit
+  and withdraw functions. Do not assume the deposit and withdrawal use the same valuation.
+- **Caps and cooldowns:** trigger the consumer before any action that resets a cap, consumes
+  available liquidity, or locks the manipulation path.
+- **Repayment buffer:** keep enough of the repayment asset unspent to cover the flash fee and
+  rounding. A profitable-on-paper path that reverts on a one-wei fee is not proven.
+
+### Multi-provider pattern
+
+```text
+outerProvider.flashLoan(...):
+    innerProvider.flashLoan(...):
+        borrow second asset
+        manipulate
+        trigger consumer
+        realize
+        unwind
+        repay inner loan + fee
+    use remaining proceeds to repay outer loan + fee
+```
+
+Use separate callback functions if the provider callback signatures differ. Validate
+`msg.sender == expectedLender` and an `activeCallback` flag or `initiator == address(this)` in
+every callback so the attack cannot be triggered by an unrelated caller.
+
+---
+
+## 3. Attack templates by card
+
+Run these against the candidate found in the worksheet; detailed audit questions and code signals
+are in the corresponding card.
+
+### `S01` / `S07` — Spot reserves, quotes, and venue selection
+
+1. Flash-borrow the base or quote asset.
+2. Swap through the target pair/route to push the quote (or create/seed the accepted pair when
+   pair creation is permissionless and the consumer accepts it).
+3. If the consumer calls a stateful oracle update/consult, invoke it while the pair is skewed.
+4. Trigger the consumer or oracle consumer.
+5. Reverse the swap or burn the seed LP; repay the flash loan and fees.
+
+### `S02` — Reserve-derived LP valuation
+
+1. Flash-borrow the pool tokens or LP tokens.
+2. Skew reserves (swap or imbalance), or move LP total supply (mint/burn, if permitted).
+3. Trigger the consumer that values LP tokens (lending collateral, reward minter, strategy NAV).
+4. Trigger payout; unwind reserves/supply; repay.
+
+### `S03` — StableSwap / Curve-style valuation
+
+1. Flash-borrow the pool coins.
+2. Swap heavily to imbalance the pool or directly alter pool balances; observe
+   `calc_withdraw_one_coin`, `get_virtual_price`, or `lp_price`.
+3. Trigger the vault share mint/redeem, strategy NAV refresh, or collateral borrow while the quote
+   diverges.
+4. Unwind the imbalance; repay flash loans and account for StableSwap fees and slippage.
+
+### `S04` — Concentrated-liquidity `slot0` / tick valuation
+
+1. Flash-borrow one or both pool tokens.
+2. Swap through the CL pool to move `sqrtPriceX96`/tick (or use a flash callback that temporarily
+   alters pool state).
+3. Deposit into or withdraw from the LP vault at the distorted `slot0` valuation, or trigger the
+   consumer that reads `getTotalAmounts()`/`slot0`.
+4. Restore the price by reversing the swap, redeem the mispriced shares/LP, repay.
+5. Check the vault's deposit ratio checks, price-deviation checks, `inMin`/`outMin`, and supply
+   caps at the candidate size.
+
+### `S05` — Share / NAV / receipt rate and donation
+
+1. Acquire the shares/receipts needed to claim the payout (or build the recursive position).
+2. Flash-borrow the backing asset.
+3. Directly transfer/donate it to the vault/receipt/strategy so the conversion rate rises; if a
+   permissionless cache refresh exists, call it while inflated. For a mint-side attack, push the
+   rate down instead and mint cheap shares.
+4. Trigger the consumer (redeem, borrow, liquidate, or convert/rebase), then reverse the
+   manipulation where possible.
+5. Recover what the attacker's share ownership allows; count unrecovered donation, locked
+   collateral, withdrawal fees, and caps. Repay.
+
+### `S06` — Weighted-index / internal pool accounting
+
+1. Flash-borrow the pool tokens needed to skew the recorded balance/weight used by the value
+   estimate.
+2. Swap/join to move the pool's single-token extrapolation.
+3. Call the permissionless minimum-balance/target-weight update path while distorted.
+4. Mint pool shares with a single-sided join.
+5. Flash-borrow the unready token, transfer it in, and call the sync/`gulp` path so the token
+   becomes ready with the derived weight/balance.
+6. Exit proportionally (or cycle join/exit); unwind residual swaps; repay.
+7. Check caps (`MAX_IN_RATIO`/`MAX_OUT_RATIO` style), exit fees, reindex delays, and repeatability.
+
+### `S07` — Thin/attacker-created pair and fixed route
+
+1. Identify whether the consumer uses a permissionless `getPair` lookup, a symbol-matched LP, or a
+   fixed route.
+2. If a new pair/fake LP is accepted, seed the minimum reserves needed for the consumer's checks
+   and quote the extreme price; otherwise push the existing shallow pair/route with flash funds.
+3. Trigger the consumer; recover seed liquidity or reverse the swap; repay.
+4. Calculate setup+unwind cost explicitly; test tiny seeds against consumer caps and LP-symbol
+   spoof reachability.
+
+### `S08` — Consumer amplification
+
+Treat every source template above as ending in:
+
+```text
+consumer_output = F(recognized_value, LTV/payout_ratio, caps, available_liquidity)
+```
+
+Before finalizing, repeat the transaction for **each** consumer of the same manipulable input:
+different lending markets, reward minters, vaults, index exits, or liquidity pools. A cap on one
+consumer does not protect another.
+
+---
+
+## 4. Foundry PoC skeleton
+
+The skeleton below is generic scaffolding. Replace the placeholder interfaces, addresses, and
+`_strategy` body with the target's actual ABI and verified fork state. It intentionally avoids
+incident-specific names, addresses, and amounts.
+
+```solidity
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.20;
+
+import "forge-std/Test.sol";
+
+interface IERC20 {
+    function balanceOf(address) external view returns (uint256);
+    function transfer(address, uint256) external returns (bool);
+    function approve(address, uint256) external returns (bool);
+    function decimals() external view returns (uint8);
+}
+
+interface IUniswapV2Pair {
+    function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external;
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+    function getReserves() external view returns (uint112, uint112, uint32);
+}
+
+interface IUniswapV3Pool {
+    function flash(uint256 amount0, uint256 amount1, address recipient, bytes calldata data) external;
+}
+
+interface IAaveV3Pool {
+    function flashLoanSimple(
+        address receiverAddress,
+        address asset,
+        uint256 amount,
+        bytes calldata params,
+        uint16 referralCode
+    ) external;
+}
+
+interface IBalancerVault {
+    function flashLoan(
+        address recipient,
+        IERC20[] calldata tokens,
+        uint256[] calldata amounts,
+        bytes calldata userData
+    ) external;
+}
+
+interface IOracleLike {
+    function latestAnswer() external view returns (int256);
+}
+
+interface IConsumerLike {
+    function trigger() external;
+}
+
+contract AtomicAttack {
+    // Immutable addresses are wired in the constructor from fork-verified config.
+    address public immutable owner;
+    IUniswapV2Pair public immutable pair;
+    IUniswapV3Pool public immutable v3Pool;
+    IAaveV3Pool public immutable lendingPool;
+    IBalancerVault public immutable balancer;
+    IERC20 public immutable tokenIn;
+    IERC20 public immutable tokenOut;
+    IOracleLike public immutable oracleLike;
+    IConsumerLike public immutable consumer;
+
+    bool public active;
+    bool public loanRepaid;
+    uint256 private v3Amount0;
+    uint256 private v3Amount1;
+
+    error Unauthorized();
+    error NotActive();
+
+    constructor(
+        address _owner,
+        IUniswapV2Pair _pair,
+        IUniswapV3Pool _v3Pool,
+        IAaveV3Pool _lendingPool,
+        IBalancerVault _balancer,
+        IERC20 _tokenIn,
+        IERC20 _tokenOut,
+        IOracleLike _oracleLike,
+        IConsumerLike _consumer
+    ) {
+        owner = _owner;
+        pair = _pair;
+        v3Pool = _v3Pool;
+        lendingPool = _lendingPool;
+        balancer = _balancer;
+        tokenIn = _tokenIn;
+        tokenOut = _tokenOut;
+        oracleLike = _oracleLike;
+        consumer = _consumer;
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
+        _;
+    }
+
+    /// @notice Start with an outer flash swap. Inspect live pair liquidity before choosing amounts.
+    function start(uint256 amount0Out, uint256 amount1Out) external onlyOwner {
+        // Pre-position any shares/collateral here, inside the same transaction, if needed.
+        active = true;
+        pair.swap(amount0Out, amount1Out, address(this), abi.encode(uint8(1)));
+    }
+
+    /// @notice V2-style flash swap callback.
+    function uniswapV2Call(address sender, uint256 amount0, uint256 amount1, bytes calldata data) external {
+        if (msg.sender != address(pair) || sender != address(this)) revert Unauthorized();
+        if (!active) revert NotActive();
+
+        _strategy(amount0, amount1);
+
+        // Repay the pair. Fee depends on which token was borrowed and the pair's fee formula.
+        uint256 repay0 = _repaymentFor(amount0);
+        uint256 repay1 = _repaymentFor(amount1);
+        if (repay0 > 0) tokenIn.transfer(address(pair), repay0);
+        if (repay1 > 0) tokenOut.transfer(address(pair), repay1);
+
+        active = false;
+        loanRepaid = true;
+    }
+
+    /// @notice Optional outer Aave-style flash loan entry point.
+    function startAave(uint256 amount) external onlyOwner {
+        active = true;
+        lendingPool.flashLoanSimple(address(this), address(tokenIn), amount, abi.encode(uint8(2)), 0);
+    }
+
+    /// @notice Aave-style callback. Validate caller and initiator.
+    function executeOperation(
+        address asset,
+        uint256 amount,
+        uint256 premium,
+        address initiator,
+        bytes calldata
+    ) external returns (bool) {
+        if (msg.sender != address(lendingPool) || initiator != address(this)) revert Unauthorized();
+        if (!active) revert NotActive();
+
+        _strategy(amount, 0);
+
+        // Aave pulls repayment via allowance.
+        uint256 owed = amount + premium;
+        if (!IERC20(asset).approve(address(lendingPool), owed)) revert("approve");
+
+        active = false;
+        loanRepaid = true;
+        return true;
+    }
+
+    /// @notice Optional outer V3-style flash entry point.
+    function startV3(uint256 amount0, uint256 amount1) external onlyOwner {
+        active = true;
+        v3Amount0 = amount0;
+        v3Amount1 = amount1;
+        v3Pool.flash(amount0, amount1, address(this), abi.encode(uint8(3)));
+    }
+
+    /// @notice V3-style callback. Verify caller is the exact pool and repay principal + fee.
+    function uniswapV3FlashCallback(uint256 fee0, uint256 fee1, bytes calldata) external {
+        if (msg.sender != address(v3Pool)) revert Unauthorized();
+        if (!active) revert NotActive();
+
+        _strategy(v3Amount0, v3Amount1);
+
+        // Repay pool: principal + per-token fee. Map token0/token1 correctly for the pool.
+        if (v3Amount0 + fee0 > 0) tokenIn.transfer(address(v3Pool), v3Amount0 + fee0);
+        if (v3Amount1 + fee1 > 0) tokenOut.transfer(address(v3Pool), v3Amount1 + fee1);
+
+        active = false;
+        loanRepaid = true;
+    }
+
+    /// @notice Optional outer Balancer-style flash loan entry point.
+    function startBalancer(uint256 amount0, uint256 amount1) external onlyOwner {
+        active = true;
+        IERC20[] memory tokens = new IERC20[](2);
+        uint256[] memory amounts = new uint256[](2);
+        tokens[0] = tokenIn;
+        tokens[1] = tokenOut;
+        amounts[0] = amount0;
+        amounts[1] = amount1;
+        balancer.flashLoan(address(this), tokens, amounts, abi.encode(uint8(4)));
+    }
+
+    /// @notice Balancer-style callback.
+    function receiveFlashLoan(
+        IERC20[] memory tokens,
+        uint256[] memory amounts,
+        uint256[] memory feeAmounts,
+        bytes calldata
+    ) external {
+        if (msg.sender != address(balancer)) revert Unauthorized();
+        if (!active) revert NotActive();
+
+        _strategy(amounts[0], amounts[1]);
+
+        for (uint256 i = 0; i < tokens.length; i++) {
+            tokens[i].transfer(address(balancer), amounts[i] + feeAmounts[i]);
+        }
+
+        active = false;
+        loanRepaid = true;
+    }
+
+    /// @dev Replace this body with the concrete attack sequence from the matching card(s).
+    function _strategy(uint256 amount0, uint256 amount1) internal {
+        // 1. (Optional) acquire/pre-position shares, LP, or collateral.
+        // 2. Move the exact valuation input: swap, donation, sync, cache refresh, or pair seed.
+        // 3. Snapshot manipulated oracle/consumer value.
+        // 4. Trigger the consumer to borrow / mint / redeem / liquidate / pay reward.
+        // 5. Realize proceeds into repayment asset(s) at realistic depth.
+        // 6. Unwind the manipulation where recoverable.
+        // 7. Keep a fee buffer. Do not assume leftover inventory equals its marked value.
+    }
+
+    function _repaymentFor(uint256 borrowed) internal view returns (uint256) {
+        // Placeholder: implement the provider's exact fee formula (and borrow side).
+        // Return 0 when that token was not borrowed.
+        return borrowed == 0 ? 0 : borrowed + (borrowed * 30) / 10000;
+    }
+}
+
+contract ForkAttackTest is Test {
+    // Replace with a verified fork block near the target deployment/state.
+    uint256 constant FORK_BLOCK = 0;
+    address constant PAIR = address(0);
+    address constant V3_POOL = address(0);
+    address constant LENDING_POOL = address(0);
+    address constant BALANCER = address(0);
+    address constant TOKEN_IN = address(0);
+    address constant TOKEN_OUT = address(0);
+    address constant ORACLE_LIKE = address(0);
+    address constant CONSUMER = address(0);
+
+    AtomicAttack attack;
+
+    function setUp() public {
+        vm.createSelectFork(vm.envString("RPC_URL"), FORK_BLOCK);
+
+        attack = new AtomicAttack(
+            address(this),
+            IUniswapV2Pair(PAIR),
+            IUniswapV3Pool(V3_POOL),
+            IAaveV3Pool(LENDING_POOL),
+            IBalancerVault(BALANCER),
+            IERC20(TOKEN_IN),
+            IERC20(TOKEN_OUT),
+            IOracleLike(ORACLE_LIKE),
+            IConsumerLike(CONSUMER)
+        );
+    }
+
+    function testExploit() public {
+        // Record pre-state from the fork. Do not fabricate capital or valuation state.
+        uint256 startIn = IERC20(TOKEN_IN).balanceOf(address(attack));
+        uint256 startOut = IERC20(TOKEN_OUT).balanceOf(address(attack));
+
+        // Choose a real flash amount from fork liquidity; use two sources if needed.
+        attack.start(0, 0);
+
+        uint256 endIn = IERC20(TOKEN_IN).balanceOf(address(attack));
+        uint256 endOut = IERC20(TOKEN_OUT).balanceOf(address(attack));
+
+        emit log_named_uint("startIn", startIn);
+        emit log_named_uint("endIn", endIn);
+        emit log_named_uint("startOut", startOut);
+        emit log_named_uint("endOut", endOut);
+
+        // Assert repayment and actual profit after fees, swaps, and unwind.
+        assertTrue(attack.loanRepaid(), "loan not repaid");
+        assertGt(endIn + endOut, startIn + startOut, "no profit");
+        // Assert no residual debt/collateral, and assert manipulated state restored where expected.
+    }
+}
+```
+
+### PoC rules
+
+- **Fork block and deployment verification:** pin a block near the target and verify the deployed
+  bytecode/proxy implementation and storage configuration against the source you analyzed.
+- **No fabricated capital or state:** do not use `deal`, `vm.store`, or storage overrides to create
+  attack capital, assets, or valuation state. Test scaffolding can fund gas/seed liquidity only if
+  explicitly labeled; any fabricated state invalidates the economic proof unless the finding is
+  explicitly about a hypothetical configuration.
+- **Separate adoption cost from attack cost:** if the attacker needs shares/collateral, acquire
+  them with real funds or flash liquidity inside the test and include the cost.
+- **Trace, don't guess:** use `forge test -vvvv` to verify every token transfer and state change.
+- **Test each entry path independently:** deposit, mint, transfer, proxy deposit, direct pool
+  join/exit, and each consumer/market.
+- **Sweep sizes:** parameterize flash size, swap size, donation, share fraction, and cycle count.
+  Find the maximum profit and break-even point. Do not report only the best-case constant input.
+
+---
+
+## 5. Debugging checks
+
+### 5.1 Fork/setup checks
+
+- RPC points to the intended chain and block; block number and chain ID match the target state.
+- Deployed contract bytecode/code hash matches the verified source or proxy implementation.
+- Token decimals, address, and order (`token0`/`token1`) match the pool and oracle.
+- Prices and reserves are readable at the fork block and are not zero/stale.
+- Every external dependency (factory, router, oracle, feed, vault, gauge) is the intended deployed
+  instance, not a different deployment or testnet copy.
+- fork block precedes or matches the relevant configuration; a repository HEAD may contain a fix
+  that was not deployed. If source and fork differ, say so and investigate the deployed code.
+
+### 5.2 Callback and transaction checks
+
+- Callback authenticates the provider (`msg.sender == expectedPool/Vault`) and checks the initiator.
+- Flash principal amounts and fees are stored correctly for the callback (especially V3, which
+  passes only fees to the callback, not principal amounts unless encoded).
+- Token approvals exist and are set to the exact amount or max only where required; check
+  non-standard tokens that require resetting allowance to zero first.
+- Repayment happens **before** the callback returns; check balance after approval/transfer and
+  account for fee-on-transfer or rebasing token behavior.
+- Nested callbacks: inner flash loan is fully repaid before the outer callback returns; outer
+  lender doesn't require repayment before an inner call it cannot see.
+- Reentrancy lock: if the target or consumer reverts during callback, test using a separate helper
+  contract and check whether the lock is global or per-function.
+- `msg.value`/payable paths, ETH wrapping/unwrapping, and native-token handling are accounted for.
+- Gas: the attack fits the block gas limit; do not estimate gas with a state that differs from the
+  fork.
+
+### 5.3 Valuations and consumer checks
+
+- Log the oracle/consumer value immediately before and after manipulation and immediately before
+  the consumer call. Assert the direction matches the consumer's payout logic.
+- Confirm the consumer actually reads the manipulated state at the trigger block; a cached value
+  may require an explicit update or a prior block.
+- Check all caps and guards at the candidate size: LTV, borrow cap, supply cap, deposit cap,
+  reward rate, withdraw limit, cooldown, pause, whitelist, min/max trade ratios, and oracle
+  deviation threshold.
+- Check whether the consumer reverts because available cash/liquidity is lower than expected; do
+  not confuse "cap below break-even" with "bug not present".
+- Check rounding and direction: share mint/withdraw math may round in the protocol's favor or
+  attacker's favor; test boundary values.
+- Check whether the consumer event emits the expected values; compare event/return values to
+  actual token transfers.
+- If using a class of token with transfer fees, rebasing, or hooks (ERC-777/ERC-1363/callback
+  tokens), trace direct transfers and balance deltas instead of trusting nominal amounts.
+
+### 5.4 Interpret failures correctly
+
+| Symptom | Likely cause / next probe |
+|---|---|
+| Callback/authorization revert | Wrong lender address, wrong callback signature, or missing initiator check; verify trace caller |
+| Repayment revert | Fee formula/rounding error, insufficient buffer, wrong repayment token, or approval missing |
+| Price didn't move | Wrong pool/pair, small trade vs reserves, oracle reading cached/TWAP state, or manipulation undone too early |
+| Consumer reverted on cap/guard | Try smaller size, alternate market/entry path, or check if cap is absolute vs per-user |
+| Consumer paid less than expected | Wrong direction, LTV/haircut, cap binding, share fraction too small, or price impact on sale |
+| Assertion shows no profit | Unwind cost/price impact, unrecovered donation, locked collateral, or misvalued residual inventory |
+| Test works only after `deal`/`vm.store` | Invalid proof; remove fabrication and re-prove with real capital/state |
+
+### 5.5 Trace checklist
+
+Use `forge test --match-test <name> -vvvv` and inspect:
+
+1. Entry call and flash loan transfer.
+2. Every approval/transfer and balance delta on the attacker contract.
+3. Manipulation call(s) and the affected pool/oracle storage.
+4. Oracle/valuation return value at the consumer call.
+5. Consumer payout transfers and share/debt/collateral state changes.
+6. Unwind calls and their price impact/fees.
+7. Flash repayment and final token balances.
+8. Any leftover debt, collateral, shares, or tokens.
+
+Add temporary `console2.log`/events around each step, then remove or keep them behind a debug
+flag. Do not rely on a single end balance when the transaction moves multiple tokens or leaves
+illiquid inventory.
+
+---
+
+## 6. Profitability and sensitivity math
+
+### 6.1 General profit equation
+
+Define all quantities in a common repayment asset, at prices at which assets can actually be sold
+after the attack (not at the manipulated quote):
+
+```text
+P        = flash principal (sum of borrowed assets, marked to repayment asset)
+f_flash  = flash fee (in repayment asset)
+C_swap   = swap fees + price impact on manipulation entry
+C_unwind = swap fees + price impact on unwind (if any)
+C_pool   = join/exit/deposit/withdraw/stability fees
+D        = donation or direct transfer used to move valuation
+r        = fraction of D recoverable by the attacker (via owned shares, redemption, etc.)
+L        = realizable value of collateral/assets left locked or unsold
+E        = realizable value extracted from the consumer (payout minus cost of any repayment token spent)
+G        = gas cost in repayment asset
+R        = residual inventory marked at realizable exit price
+```
+
+```text
+profit = E + R + r * D
+       - f_flash
+       - C_swap
+       - C_unwind
+       - C_pool
+       - (1 - r) * D
+       - L
+       - G
+```
+
+If the attack repays the flash loan from the extracted assets, `E` includes the value of those
+assets; if the principal was borrowed and returned unchanged, do not add `P` to profit. Track the
+attacker's net token flows, not gross transfers.
+
+### 6.2 Consumer-specific forms
+
+**Lending borrow/LTV (collateral price inflation):**
+
+```text
+collateral_value_honest = amount_collateral * price_honest
+collateral_value_manip  = amount_collateral * price_manip
+incremental_capacity    = collateral_factor * (collateral_value_manip - collateral_value_honest)
+extractable             = min(incremental_capacity, borrow_cap_remaining, available_cash,
+                              per_user_cap)
+locked_collateral_cost  = realizable_value(collateral_remaining_locked)
+profit_borrow           = extractable - flash_fee - manipulation_cost
+                          - swap/unwind costs - locked_collateral_cost - gas
+```
+
+If the attack self-liquidates an inflated debt/collateral position, add the liquidation bonus/collateral
+seized and subtract the cost of acquiring/repaying the debt token. Include the liquidation close
+factor, collateral seized, and any bad debt left with the protocol.
+
+**Vault share mint (NAV depression) then redeem (NAV restored):**
+
+```text
+shares_minted = deposit * totalSupply_before / NAV_report_depressed
+assets_redeemed = shares_minted * NAV_restored / totalSupply_after
+profit = assets_redeemed - deposit - deposit_fees - manipulation_cost
+         - flash_fee - gas
+```
+
+For a donation/NAV-inflation redeem, compute the attacker's share of total supply `s = attacker_shares / total_shares`:
+the donation raises backing by `D`, of which the attacker can recover at most `s * D` through
+redemption, while the remaining `(1 - s) * D` is unrecovered cost.
+
+**Reward mint (profit/reward price distortion):**
+
+```text
+minted_reward = reward_rule(value_manip, reward_price_manip)
+               - reward_rule(value_honest, reward_price_honest)
+realizable_reward = minted_reward * post_mint_exit_price - price_impact
+profit = realizable_reward + residual_value - manipulation_cost - flash_fee
+         - vesting/lock cost - gas
+```
+
+Never value minted reward at the manipulated price; model the sale of the minted tokens in the
+actual exit venue and account for mint caps and vesting.
+
+**Weighted index join/exit:**
+
+```text
+shares_minted = calcPoolOutGivenSingleIn(... manipulated recorded balance/weight ...)
+exit_value = Σ (shares_exited / totalSupply_after) * recorded_balance_i * realizable_price_i
+profit = exit_value + residual - join_assets_spent - join/exit fees
+         - swap/unwind costs - flash_fee - gas
+```
+
+Simulate the exact invariant math for nonlinear pools; do not linearly approximate large joins
+relative to pool balances.
+
+**StableSwap one-coin / LP quote:**
+
+```text
+inflated_nav = quote_manipulated(lp_balance, coinIndex)
+honest_nav   = quote_honest(lp_balance, coinIndex)
+delta        = inflated_nav - honest_nav
+profit       = consumer_payout(delta) + residual - pool_skew_cost
+               - unwind_cost - flash_fee - gas
+```
+
+**CL `slot0` LP share mint/redeem:**
+
+```text
+shares_minted = deposit_value(slot0_manip) * totalSupply / pool_value(slot0_manip)
+redeem_value  = shares_minted * pool_value_restored / totalSupply_restored
+profit        = redeem_value - deposit_value_honest - fees - flash_fee
+                - swap/unwind cost - gas
+```
+
+### 6.3 Size sweeps and break-even
+
+For each candidate, run a grid over:
+
+- flash loan size (multiple providers/assets if needed);
+- manipulation swap size and number of chunks (to respect per-trade max-in ratios or price
+  impact limits);
+- donation size (for donation/NAV paths);
+- share/collateral fraction acquired;
+- number of consumer calls or join/exit cycles;
+- exit venue and slippage assumptions.
+
+Record for each point:
+
+```text
+size, profit, gas, flash_fee, manipulation_cost, unwind_cost, unrecovered_cost,
+available_liquidity, cap_binding, consumer_payout, residual_inventory_value
+```
+
+Report:
+
+- the maximum profit and the size at which it occurs;
+- the break-even size (profit crosses zero);
+- which cap or liquidity bound caused the peak;
+- whether profit remains positive after realistic exit slippage and gas;
+- the range of prices/liquidity where the attack becomes unprofitable.
+
+### 6.4 Gas and residual inventory
+
+- Estimate gas from a real fork run at the intended block; convert to repayment asset using the
+  live native-token price at that block.
+- Do not count tokens left in the attack contract at manipulated prices unless the test actually
+  sells them at realizable prices. If they cannot be sold, mark them at zero or a documented
+  haircut.
+- If collateral remains locked behind open debt, subtract its realizable value; do not assume the
+  attacker can both keep the borrowed assets and recover the collateral unless the consumer path
+  proves it (e.g., profitable liquidation/bad debt).
+- If the attack minted a large amount of a thin token, subtract the circular price impact of
+  selling it.
+
+---
+
+## 7. When atomicity is blocked
+
+If the single-transaction sequence fails, classify the blocker precisely before moving to a
+staged test:
+
+- **Hard blocker:** access control, admin-only mutation, pause, whitelist, or a value read that
+  cannot change in the same block.
+- **Economic blocker:** manipulation cost exceeds maximum extractable value at all feasible sizes
+  given caps and available liquidity. Record the break-even graph; this is a rejection unless a
+  combined factor changes the economics.
+- **Atomicity blocker:** state does not update until a later block (TWAP window, cooldown, epoch,
+  keeper cadence, oracle update interval, lockup). Test the staged path with:
+  - exact block/time advancement in the fork (Foundry block/timestamp cheatcodes) modeled against
+    the actual on-chain guard;
+  - cost of holding the manipulation across blocks (flash loans cannot be rolled over free;
+    include spot/perp hedge cost or price risk);
+  - risk that other actors arbitrage/restore the pool or trigger the oracle first;
+  - whether the attacker must hold capital across blocks and whether liquidation/bad debt still
+    realizes at the end;
+  - if a third-party keeper/update is required, simulate its exact authorization and timing.
+
+If atomicity is blocked only because the PoC picked the wrong provider, wrong asset, or insufficient
+liquidity, resolve that first. Never call a path "safe" solely because the first atomic test
+reverted.
+
+---
+
+## 8. PoC completion checklist
+
+- [ ] Fork block pinned and source/config verified against deployed bytecode.
+- [ ] Flash provider(s) and repayment asset chosen from real fork liquidity.
+- [ ] Outer callback authenticates caller and initiator.
+- [ ] Manipulation step changes the exact tracked valuation input.
+- [ ] Consumer trigger reads the distorted value at the right moment and direction.
+- [ ] Payout converted to repayment asset at realistic depth.
+- [ ] Manipulation unwound where possible; recovered amounts and leftover position measured.
+- [ ] Every flash loan repaid with fees before callback returns.
+- [ ] Final profit > 0 after all fees, slippage, locked collateral, unrecovered donation, and gas.
+- [ ] Size sweep and break-even recorded; caps/guards checked at the tested size.
+- [ ] No fabricated capital/valuation state; any test-only seed or gas funding is labeled.
+- [ ] Residual debt, collateral, shares, and inventory checked and accounted for.
+- [ ] Result recorded with `EV-xx`/`S0x` references and source file/function evidence; no incident
+      metadata in operational findings.
