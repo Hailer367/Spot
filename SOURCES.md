@@ -5,7 +5,9 @@
 > operational audit notes, findings, or cards. Operational guidance in
 > [`AGENTS.md`](AGENTS.md), [`BOUNDARIES.md`](BOUNDARIES.md), [`CHECKLIST.md`](CHECKLIST.md),
 > [`FLASH_LOAN_ATTACK.md`](FLASH_LOAN_ATTACK.md), and [`patterns/`](patterns/README.md) refers to
-> evidence only as `EV-01`–`EV-10`.
+> evidence only as `EV-01`–`EV-10` plus the round-2 live-screening IDs `EV-14`–`EV-20`.
+> (`EV-11`–`EV-13` are local IDs in the prior round report and are intentionally not repeated
+> here.)
 
 ---
 
@@ -361,6 +363,193 @@ All included records have `classification = Oracle Manipulation`,
   before asserting exploitability. The 5% deviation branch means the `lp_price()` and fair-price
   paths both need assessment.
 
+### 3.3 Round-2 live-screening evidence catalog (`EV-14`–`EV-20`)
+
+These seven IDs document the round-2 live screening of spot-derived share-pricing surfaces at
+Ethereum mainnet fork block `26,731,940` and the pinned-fork Arrakis reproduction at block
+`25,817,965`. They are not DefiLlama incident records, so they are excluded from the 10-record
+dataset-coverage percentages in §4. No confirmed currently profitable live finding is claimed.
+
+#### EV-14 — Arrakis V1 / G-UNI deployed source verification
+
+- **Verification method:** Sourcify v2 exact-match metadata for the deployed implementations
+  (verified 2024-08-08), plus EIP-1967 implementation-slot reads at fork block `26,731,940`.
+- **ArrakisVaultV1 implementation:** `0xd68b055fb444D136e3aC4df023f4C42334F06395` —
+  Sourcify `exact_match`, verifiedAt `2024-08-08T14:37:19Z`; local source at
+  `/tmp/opencode/src_arrakis/0xd68b055fb444d136e3ac4df023f4c42334f06395/contracts/ArrakisVaultV1.sol`
+  (Solidity `0.8.4`). Functions reviewed: `mint`, `burn`, `getUnderlyingBalances`, `_mint`,
+  `_burn`, `_withdraw`, `_applyFees`, `_subtractAdminFees`.
+- **GUniPool implementation:** `0xb542d5Cb34ef265fB87c170181127332f7797369` —
+  Sourcify `exact_match`, verifiedAt `2024-08-08T14:35:05Z`; local source at
+  `/tmp/opencode/src_arrakis/0xb542d5cb34ef265fb87c170181127332f7797369/contracts/GUniPool.sol`
+  (Solidity `0.8.4`). Same `mint`/`burn` share equations; exposes no `restrictedMintToggle()`.
+- **Proxy-to-implementation mappings at block `26,731,940`:** EIP-1967 implementation slot
+  `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`:
+  - `0x7c687f775A3b73BBAb0E15832F24caaB5D53bDDe` → `0xd68b055fb444D136e3aC4df023f4C42334F06395`
+    (proxy source verified `2024-11-21T01:42:34Z`).
+  - `0x50379f632ca68d36e50cfbc8f78fe16bd1499d1e` → `0xb542d5Cb34ef265fB87c170181127332f7797369`
+    (proxy source verified `2026-02-20T05:48:49Z`).
+  - `0xAbDDAfB225e10B90D798bB8A886238Fb835e2053` → `0xb542d5Cb34ef265fB87c170181127332f7797369`
+    (proxy source verified `2025-04-10T07:33:34Z`).
+  - `0x0D2A2Df39436b5c5f986552869124bA29b7Df1AC` → `0xaf4edbd58d651ea1775cd0ecd1c29444c24f1e4c`
+    (implementation source **not verified**; Sourcify v2 returned no match).
+- **Reproduction artifacts:** `/tmp/opencode/arrakis_poc/test/ArrakisRefLatest.t.sol`,
+  `ArrakisSweep.t.sol`, `CurrentRestore.t.sol`, `StableFocus.t.sol`, `Stable2Sweep.t.sol`,
+  `StableSweep.t.sol`, `StableSweep2.t.sol`, `IcethSweep.t.sol`, `EuraSweep.t.sol`.
+- **Cards:** `S04`, `S05`, `S08`.
+- **Caveats:** the `GUniPool` verification applies to the two DAI/USDC vaults that resolve to
+  implementation `0xb542...`; the icETH/WETH implementation remains source-unverified even though
+  proxy ABI getters are readable. The verified source establishes the share-pricing equations,
+  not current profitability.
+
+#### EV-15 — Current-block Arrakis vault inventory and negative sweeps
+
+- **Fork block / RPC:** Ethereum mainnet block `26,731,940`, read via local fork provider
+  `http://localhost:4000/main/evm/1` (read-only; no mainnet transactions).
+- **Artifacts:**
+  - Candidate vault list `/tmp/opencode/arrakis_v1_pools.json` (105 Arrakis V1 vault addresses).
+  - Scanner `/tmp/opencode/scan_arrakis.py`; raw output `/tmp/opencode/arrakis_scan.json`.
+  - Focused sweep harnesses under `/tmp/opencode/arrakis_poc/test/`:
+    `ArrakisSweep.t.sol`, `CurrentRestore.t.sol`, `StableFocus.t.sol`, `Stable2Sweep.t.sol`,
+    `StableSweep.t.sol`, `StableSweep2.t.sol`, `IcethSweep.t.sol`, `EuraSweep.t.sol`.
+- **Observed inventory at block `26,731,940`:**
+  - 105 candidate vaults with readable token/pool metadata.
+  - 52 vaults with non-zero total supply.
+  - 27 vaults whose current pool tick lies inclusively within `[lowerTick, upperTick]`; 25 of
+    those had non-zero position liquidity and non-zero pool liquidity (two sat at a range
+    boundary with `poolLiquidity == 0`).
+  - `restrictedMintToggle()` among active 25: `100` ×13, `0` ×7, `1000` ×1, unreadable ×4; no
+    `11111` observed. Among all 52 non-zero-supply vaults: `100` ×26, `0` ×10, `1000` ×1,
+    unreadable ×15.
+- **Selected material vault readings at block `26,731,940`:**
+  - `0x50379f...` DAI/USDC: `235,290.733293626274185843 DAI` +
+    `217,990.339025 USDC`; tick `-276325`, range `[-276326, -276322]`, pool fee `100`.
+  - `0xAbDDAf...` DAI/USDC: `188,138.436672027575911471 DAI` +
+    `119,337.152836 USDC`; tick `-276323`, range `[-276330, -276310]`, pool fee `500`.
+  - `0x0D2A...` icETH/WETH: `52.8013845958185585 icETH` +
+    `9.533762747160750672 WETH`; tick `199`, range `[-1800, 200]`, pool fee `500`.
+  - `0xEDEC...` EURA/USDC: `20,753.126099714601613489 EURA` +
+    `7,112.689489 USDC`; tick `-275673`, range `[-276320, -273470]`, pool fee `100`.
+  - Original WETH/ENS vault `0x7c687f...`: current tick `63261`, range `[32000, 60000]`
+    (out of range), `getUnderlyingBalances()` = `0.232760834814016574 WETH` +
+    `10,188.032633301407897807 ENS`, `totalSupply()` = `324.756647238033925914`.
+- **Current-block sweep results (all negative; prefunded `deal` inventory used only for parameter
+  search, not as an economic proof):**
+  - `ArrakisSweepTest` WETH/ENS best row: `-608,758,605,478,348,414` wei
+    (`-0.608758605478348414 WETH`) before gas.
+  - `CurrentRestoreTest` replay of historical parameters at current block:
+    `-658,363,792,130,127,769` wei (`-0.658363792130127769 WETH`) before gas.
+  - `IcethSweepTest` icETH/WETH best row: `-2,749,022,743,634` wei
+    (`-0.000002749022743634 WETH`) before gas, no positive row.
+  - `EuraSweepTest` EURA/USDC best row: `-13,469` USDC units (`-0.013469 USDC` at the harness's
+    `1 EURA = 1.067 USDC` marker), no positive row.
+  - DAI/USDC focused sweeps (profit reported in USDC 6-decimal units, DAI marked 1:1; prefunded
+    inventory, no positive row in any harness):
+    - `StableFocusTest.testPool50379` (vault `0x50379f...`): `bestPos false`, best
+      `-59,885,249` units (`-59.885249 USDC`), `bestK 0`, ticks `-276321` / `-276323`,
+      gas `2,026,192,296`.
+    - `StableFocusTest.testPoolAbddaf` (vault `0xAbDDAf...`): `bestPos false`, best
+      `-268,257,447` units (`-268.257447 USDC`), `bestK 0`, ticks `-276309` / `-276315`,
+      gas `1,644,776,339`.
+    - `Stable2SweepTest.testBothDirections`: best `-133,001,905` units
+      (`-133.001905 USDC`), `k = 0`, ticks `-276331` / `-276325`.
+    - `StableSweep2Test.testBothDirections`: `positives 0`, best `-66,021,480` units
+      (`-66.021480 USDC`), `bestK 0`, ticks `-276326` / `-276325`.
+    - `StableSweepTest.testStableSweepCoarse`: completed with no `POS` log.
+- **Commands:** from `/tmp/opencode/arrakis_poc`, using Foundry v1.11.0:
+  `forge test --match-contract ArrakisRefLatestTest -vv`,
+  `forge test --match-contract ArrakisSweepTest -vv`,
+  `forge test --match-contract CurrentRestoreTest -vv`,
+  `forge test --match-contract IcethSweepTest -vv`,
+  `forge test --match-contract EuraSweepTest -vv`,
+  and for the DAI/USDC harnesses with a raised block gas limit (the large prefunded sweeps exceed
+  the default test gas ceiling):
+  `forge test --match-contract StableFocusTest --block-gas-limit 100000000000 -vv`,
+  `forge test --match-contract Stable2SweepTest --block-gas-limit 100000000000 -vv`,
+  `forge test --match-contract StableSweepTest --block-gas-limit 100000000000 -vv`,
+  `forge test --match-contract StableSweep2Test --block-gas-limit 100000000000 -vv`.
+- **Cards:** `S04`, `S05`, `S08`.
+- **Caveats:** prefunded sweep inventories do not include flash-loan fees or gas, so a negative
+  row is a conservative rejection, not a full economic proof of safety. The scan does not
+  establish that all unchecked/unreadable vaults are safe; it establishes no positive row among
+  the tested material vaults.
+
+#### EV-16 — Pinned-fork Arrakis reproduction with real Morpho flash loan
+
+- **Fork block:** Ethereum mainnet `25,817,965`, local fork only; no mainnet transaction.
+- **Reproduction file:** `/tmp/opencode/arrakis_poc/test/ArrakisRefLatest.t.sol`
+  (`ArrakisRefLatestTest`). Command:
+  `forge test --match-contract ArrakisRefLatestTest -vv` (Foundry v1.11.0, run from
+  `/tmp/opencode/arrakis_poc`).
+- **Proof state:** `[PASS] testRefLatest()` gas `3,040,693`.
+- **Capital and result:** flash-borrowed `1,800 WETH` from Morpho Blue
+  (`0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb`); no `deal` or storage override for attack capital.
+  Final WETH before loan pull: `1,802.941350352900037140 WETH`; net after repaying principal:
+  `+2.941350352900037140 WETH`.
+- **Pre-state:** WETH/ENS vault `0x7c687f775A3b73BBAb0E15832F24caaB5D53bDDe`, pool
+  `0xb9C4a5522a2f8bA9E2fF7063Df8C02ed443337A3`, tick `60333`, range `[32000, 60000]`,
+  `totalSupply` `324756647238033925914`.
+- **Cards:** `S04`, `S05`, `S08`; interface provenance `EV-20`, source equations `EV-14`.
+
+#### EV-17 — Gamma V4 MultiPositionManager source and live state
+
+- **Deployed manager:** `0x6d8E84676cf2eD154eBADcb5078408B3C5Bd3B9b`; Sourcify v2 `exact_match`,
+  verifiedAt `2026-11-03T22:33:21Z`.
+- **Local verified source:** `/tmp/opencode/src_gamma_v4/src/MultiPositionManager.sol`
+  (Solidity `0.8.26`). Functions reviewed: `deposit`, `withdraw`, `_zeroBurnAll`,
+  `_getTotalAmounts`, `_calcSharesAndAmounts`, `_closePair`.
+- **Exact equations:**
+  - `total0,total1 = Σ position amounts (live getSlot0) + contract idle balances +
+    (pendingFees - pendingFees/fee)`; live `fee = 5`, so 80% of fees enter totals.
+  - If both totals non-zero: `cross = min(amount0Desired*total1, amount1Desired*total0)`;
+    `shares = floor(cross * totalSupply / (total0*total1))`; amounts round up.
+- **Live state at block `26,731,940`:** `name = "Gamma wstETH/rETH peg"`,
+  `symbol = "gwstETH-rETH-peg"`, `decimals = 18`, `totalSupply = 24371768509690`,
+  `paused = false`, `fee = 5`, `basePositionsLength = 21`,
+  `whitelistedAddress = 0xb55C1D851765Ec4140357227A2cC27955eF2553c`.
+  `getTotalAmounts()` = `10.020406755643067873 wstETH` + `718.263477408845194249 rETH`
+  (fees `0.083738418341017916 wstETH` + `0.112072864359662688 rETH`);
+  idle balances = `0.690605042717855750 wstETH` + `0.362080739693632591 rETH`.
+- **Cards:** `S04`, `S05`, `S08`.
+- **Caveats:** deployed manager source is verified; no attacker-controlled one-sided deposit branch
+  was shown because both totals and idle balances are non-zero and deposits are ratio-matched.
+
+#### EV-18 — Gamma UniProxyV2 and ClearingV3 source/live path
+
+- **UniProxyV2:** `0xb55C1D851765Ec4140357227A2cC27955eF2553c`; Sourcify `exact_match`, verifiedAt
+  `2026-11-03T22:32:56Z`; local source
+  `/tmp/opencode/src_gamma_v4_proxy/src/UniProxyV2.sol` (`0.8.26`).
+  Live `clearance = 0xe911f479317027fc412671D7048a54c3d7878fC2`; public `deposit()` requires
+  `maxSlippage <= 10,000`, calls `clearance.clearDeposit(to,pos)`, then calls manager `deposit`.
+- **ClearingV3:** `0xe911f479317027fc412671D7048a54c3d7878fC2`; Sourcify `exact_match`, verifiedAt
+  `2026-11-03T22:32:44Z`; local source `/tmp/opencode/src_gamma_v4_clear/src/ClearingV3.sol`
+  (`0.8.26`). Live `paused = false`; `positions(manager)` version = `1`.
+  `clearDeposit` only checks `onlyAddedPosition`, `!paused`, and `to != 0`; no TWAP or ratio check.
+- **Cards:** `S04`, `S08`.
+- **Caveats:** public reachability of `UniProxyV2.deposit` does not imply exploitability; manager
+  enforces `msg.sender == whitelistedAddress` and ratio-matches deposits.
+
+#### EV-19 — Gamma V4 screening summary (no positive proof)
+
+- **Artifacts/sources reviewed:** the verified manager/proxy/clearing sources in `EV-17`/`EV-18`,
+  plus live calls at block `26,731,940` (`getTotalAmounts`, idle `balanceOf`, `paused`, positions).
+- **Result:** static review found ratio-matched deposit math, non-zero idle balances on both
+  assets, and fee/residual accounting internally consistent across `_zeroBurnAll`, `_closePair`,
+  `_getTotalAmounts`, and `withdraw`; no withdrawable accounting mismatch was demonstrated.
+- **Not asserted:** earlier exploratory probe notes were not preserved; no positive current-block
+  Gamma manipulation proof is claimed, and no test artifact is cited as a positive proof.
+- **Cards:** `S04`, `S05`, `S08`.
+- **Caveats:** absence of a proven path in this screening is not a proof of safety; the residual
+  fee-growth/idle-balance interaction remains a hypothesis only.
+
+#### EV-20 — Morpho Blue flash-loan interface used by EV-16
+
+- **Contract:** `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb`.
+- **Interface used:** `flashLoan(address token, uint256 assets, bytes calldata data)` with callback
+  repayment in the same transaction; confirmed by the passing `ArrakisRefLatestTest` at block
+  `25,817,965` (`EV-16`), which borrowed `1,800 WETH` and repaid principal plus fee.
+- **Cards:** `S08` (capital source/callback context); not a valuation source.
+
 ---
 
 ## 4. Evidence-to-card coverage
@@ -381,6 +570,11 @@ They are **not** incident-frequency estimates for all 139 spot-labelled DefiLlam
 
 **Verified-set size:** 10 evidence IDs / 139 spot-labelled records = **7.2%**. Counting individual
 DefiLlama rows (EV-05 and EV-10 each contribute two records): 12 / 139 = **8.6%**.
+
+**Round-2 note:** `EV-14`–`EV-20` are live-screening/provenance IDs and do not alter the 10-record
+grounding denominator above. They add deployed-source verification and fork-state evidence for
+cards `S04`, `S05`, and `S08`; only `EV-16` is a positive-return reproduction (at pinned block
+`25,817,965`, not at current block `26,731,940`).
 
 ---
 
