@@ -23,6 +23,28 @@ Use the table below to classify each candidate before deep analysis.
 
 ---
 
+## 0. Track selection and adjacency gate
+
+Track selection is a protocol-specific, evidence-driven decision made after breadth inventory.
+Run the mandatory Protocol Triage Gate in [`AGENTS.md`](AGENTS.md): screen both tracks, build the
+path-level triage table, and deep-dive one primary track at a time. Eligibility requires a
+concrete value flow and code path—not a protocol category, contract name, or discovered address.
+Keep other-track candidates in a deferred backlog and close out the primary track before switching.
+
+Scope is limited to target contracts and assets plus any contract with a documented direct link to
+target state/valuation/value or an explicit scope inclusion. Governance, staking/reward/incentive,
+vesting, routing, periphery, and external-integration contracts found during inventory are
+**adjacent** until a written value-flow or call-path link shows either:
+
+- they consume a target valuation/state and move value (Track A), or
+- a reachable target value path touches them or they can move target/user value (Track B).
+
+Mark adjacent contracts deferred and do not deep-analyze or reverse-engineer their bytecode before
+that link is recorded. Inventory completeness is not scope expansion, and a negative
+primary-track result is a valid outcome rather than a reason to expand into adjacent contracts.
+
+---
+
 ## 1. Core scope
 
 | Mechanism | Why it is core | Typical source reads / functions | Card |
@@ -39,10 +61,11 @@ Use the table below to classify each candidate before deep analysis.
 
 ---
 
-## 2. Adjacent / boundary cases
+## 2. Boundary mechanism cases
 
 Evaluate these when they are part of a value-extraction path; use the relevant card and promote
-to core when the attacker can reach material value.
+to core when the attacker can reach material value. (Contract-level adjacency is gated separately
+in section 0.)
 
 | Case | Promote to core when... | Keep at boundary / reject when... |
 |---|---|---|
@@ -73,6 +96,8 @@ to core when the attacker can reach material value.
   if relevant.
 - **Generic tokenomics / emission / interest-rate complaints** with no reachable code path that
   transfers, mints, burns, locks, dilutes, or misprices material value.
+- **Adjacent/peripheral contracts** without a written value-flow or reachable value-path link to
+  the target; keep them deferred rather than opening an audit on them.
 
 ---
 

@@ -29,6 +29,35 @@ cards in [`patterns/`](patterns/README.md) and the atomic-attack guide in
 
 ---
 
+## 0. Protocol triage, track selection, and scope gate
+
+- [ ] Breadth inventory screens both tracks, and a path-level triage table exists for every
+      value-moving path with Track A evidence, Track B evidence, source verification, cheapest
+      discriminating probe, and candidate track(s).
+- [ ] Primary track was selected by evidence, not protocol label: Track A needs a concrete
+      consumer equation, attacker-mutable pool-derived input, and payout path; Track B needs a
+      reachable entrypoint/sequence, broken invariant or assumption, and direct value sink. If
+      both are eligible, the cheapest discriminating fork probe/source availability/value sink
+      selects the first deep dive; if neither is eligible, report a negative result.
+- [ ] The non-primary track remains a deferred backlog with candidate evidence and switch
+      conditions; an explicit user priority sequences an eligible track without overriding
+      eligibility or waiving closeout.
+- [ ] Every discovered contract is classified in-scope or adjacent. Adjacent contracts
+      (governance, staking/reward/incentive, vesting, routing, periphery, external integrations)
+      are not deep-analyzed or bytecode-reverse-engineered until a written value-flow or
+      call-path link connects them to target valuation/state/value; inventory completeness is not
+      scope expansion.
+- [ ] A visible triage record states the primary track, top candidate path/evidence, deferred
+      candidates, switch condition/current status, and closeout result when closed or paused.
+- [ ] Before any switch, the primary track has a closeout: completed in-scope worksheet rows,
+      probes and results, outcome (confirmed candidate, blocked with exact blocker, rejected with
+      economics, or no candidate), switch reason, and any deferred candidate being promoted. No
+      silent switch and no labeling adjacent work as work on the priority track.
+- [ ] A negative primary-track result is treated as a valid outcome; no candidate is invented and
+      no adjacent or deferred track is opened merely to produce a finding.
+
+---
+
 ## 1. Scope and fork state
 
 - [ ] Chain, fork block, and target deployment are recorded; the source analyzed matches the
@@ -55,8 +84,12 @@ cards in [`patterns/`](patterns/README.md) and the atomic-attack guide in
 
 ---
 
-## 2. Valuation-surface worksheet (Track A — do this before deep-diving)
+## 2. Valuation-surface worksheet (Track A — primary-track worksheet before deep dive)
 
+Complete this worksheet when Track A is primary (or when a recorded switch/combined-factor probe
+requires it). Keep deferred Track B candidates at backlog depth until a switch is recorded.
+
+- [ ] The worksheet is complete for the primary Track A scope.
 - [ ] A row exists for **every** market/asset and every consumer path; split rows where one asset
       has multiple consumers or valuation sources.
 - [ ] For each row I wrote the exact equation from code, including hidden conversion terms:
@@ -74,8 +107,12 @@ cards in [`patterns/`](patterns/README.md) and the atomic-attack guide in
 
 ---
 
-## 2B. Entrypoint / invariant worksheet (Track B — do this before deep-diving)
+## 2B. Entrypoint / invariant worksheet (Track B — primary-track worksheet before deep dive)
 
+Complete this worksheet when Track B is primary (or when a recorded switch/combined-factor probe
+requires it). Keep deferred Track A candidates at backlog depth until a switch is recorded.
+
+- [ ] The worksheet is complete for the primary Track B scope.
 - [ ] A row exists for **every** externally reachable state-changing entrypoint, inherited/proxy
       function, and callback receiver.
 - [ ] For each entrypoint I recorded the value/state controlled, access/preconditions, state
@@ -101,7 +138,9 @@ cards in [`patterns/`](patterns/README.md) and the atomic-attack guide in
 
 ## 3. Card pass — Track A valuation sources (`S01`–`S07`)
 
-Run all relevant cards; check the selector in [`patterns/README.md`](patterns/README.md).
+Screen all cards during triage; deep-run the relevant cards for the primary Track A scope (or a
+recorded combined-factor probe). Check the selector in
+[`patterns/README.md`](patterns/README.md).
 
 - [ ] **S01 — AMM reserves/quotes:** `getReserves`, `quote`, `getAmountsOut`, `balanceOf(pair)`,
       DEX-derived price. Is the quote read live by a value-moving function?
@@ -135,7 +174,9 @@ Run all relevant cards; check the selector in [`patterns/README.md`](patterns/RE
 
 ## 3B. Logic / code / invariant pass (`S09`)
 
-Run against every state-changing entrypoint and value-moving path, even when no valuation consumer exists.
+Screen during triage; deep-run against every in-scope state-changing entrypoint and value-moving
+path when Track B is primary (or a recorded combined-factor probe requires it), even when no
+valuation consumer exists.
 
 - [ ] **Accounting/invariant:** recorded balances vs actual token balances, supply/debt
       conservation, fee/interest/reward accrual, cache/sync staleness, double-update or missing
@@ -164,10 +205,11 @@ Run against every state-changing entrypoint and value-moving path, even when no 
 
 ---
 
-## 4. Consumer and amplification (`S08` — Track A)
+## 4. Consumer and amplification (`S08` — Track A, primary-track deep pass)
 
-Track B candidates do not need an external consumer; the vulnerable protocol entrypoint is the
-value sink. Use this section when the attack realizes value through a consumer.
+Screen during triage; deep-run when Track A is primary (or a recorded combined-factor probe
+requires it). Track B candidates do not need an external consumer; the vulnerable protocol
+entrypoint is the value sink. Use this section when the attack realizes value through a consumer.
 
 - [ ] The exact consumer function and value flow are identified (token in/out, share mint/burn,
       debt change, reward mint, liquidity add/remove).
@@ -201,6 +243,8 @@ value sink. Use this section when the attack realizes value through a consumer.
 
 ## 5. Flash-loan attack design (`FLASH_LOAN_ATTACK.md`)
 
+- [ ] The candidate is on the current primary track, or a recorded switch/deferred candidate
+      justifies the focused probe.
 - [ ] Real fork liquidity exists for the chosen provider(s), asset(s), and size; fees and callback
       semantics are verified.
 - [ ] Venue discovery is complete for both manipulation and repayment/exit assets, including
@@ -261,6 +305,10 @@ value sink. Use this section when the attack realizes value through a consumer.
 
 ## 7. Reporting and blind-guidance gate
 
+- [ ] Report includes the triage record: primary track, verified candidate path/evidence,
+      deferred candidates, any switch justification, and closeout status.
+- [ ] A closed negative primary track is reported with its worksheet and closeout evidence; no
+      deferred/adjacent track is opened without a recorded switch and justification.
 - [ ] Finding names the value-moving path: on Track A, the consumer function and exact
       recognized-value equation; on Track B, the vulnerable entrypoint(s), call sequence, broken
       invariant/assumption, and where protocol/user value moves.
@@ -285,9 +333,11 @@ value sink. Use this section when the attack realizes value through a consumer.
 
 ## Stop conditions — do not keep digging without resolving these
 
-1. **No value-moving path identified** → complete the Track A valuation worksheet and the
-   Track B entrypoint/invariant worksheet before reading more adapters. On Track B, the protocol's
-   own value-moving entrypoint can be the sink; do not stop because there is no external consumer.
+1. **No value-moving path identified** → finish the breadth inventory and path-level triage
+   table. If neither track is eligible, record a negative result rather than reading more
+   adapters; if a track is eligible without a concrete candidate yet, complete its primary-track
+   worksheet before stopping. On Track B, the protocol's own value-moving entrypoint can be the
+   sink; do not stop because there is no external consumer.
 2. **Source read is an independent oracle with no DEX/reserve/spot path** → boundary/reject for
    Track A, but still run Track B (`S09`) for logic/accounting/authorization bugs before rejecting.
 3. **Manipulation is admin-only or cannot be touched in the same tx or staged window** →
@@ -305,3 +355,9 @@ value sink. Use this section when the attack realizes value through a consumer.
 7. **Only a staged multi-cycle path is profitable while atomicity is unproven** → do not conclude
    atomicity is blocked; re-check locked-receipt realization, post-trigger exit liquidity,
    first-liquidity-wall capping, missing venue classes, and self-generated price drift.
+8. **An adjacent contract is consuming deep-dive time without a written value-flow/call-path
+   link** → mark it deferred and return to the primary track; inventory completeness is not scope
+   expansion.
+9. **Switching tracks or labeling adjacent work as priority-track work without closeout** → finish
+   the primary-track worksheet/probes, record the outcome and switch evidence in the triage
+   record, then proceed.

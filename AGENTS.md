@@ -5,7 +5,8 @@ protocols. Prioritize **flash-loan-funded atomic attacks**: design the one-trans
 first, prove or disprove its economics, and only then fall back to a staged/multi-block path if
 atomicity is genuinely blocked.
 
-The playbook has two complementary tracks. Run both against every target; do not stop after the
+The playbook has two complementary tracks. Cover both during breadth triage, but select and
+deep-dive one primary track at a time using the Protocol Triage Gate below. Do not stop after the
 first candidate or force one track's assumptions onto the other.
 
 - **Track A — Valuation manipulation:** a protocol trusts a valuation derived from live pool
@@ -32,6 +33,93 @@ Supporting documents:
   skeleton, profitability math, debugging
 - [`CHECKLIST.md`](CHECKLIST.md) — quick review pass
 - [`SOURCES.md`](SOURCES.md) — provenance and evidence-ID catalog (not an operational guide)
+
+---
+
+## Protocol triage and track selection
+
+Before any deep dive, run a mandatory triage pass over code-derived evidence. The goal is to
+select the first deep-dive track for this protocol and keep candidate backlog for the other
+track. Breadth covers both tracks; depth runs one track at a time. Track choice is per protocol
+and must come from observable code/value-flow evidence—not protocol labels, contract names, or a
+fixed default.
+
+### T1 — Build the path-level triage table
+
+For every value-moving path found in Step 0, record:
+
+| Value-moving path | Track A evidence: pool-derived valuation, attacker mutation, consumer equation? | Track B evidence: reachable entrypoint/sequence, invariant or assumption broken, direct value sink? | Source verified? | Cheapest discriminating probe | Candidate track(s) |
+|---|---|---|---|---|---|
+| ... | ... | ... | ... | ... | ... |
+
+A track is eligible only when the evidence names a concrete value flow and code path. A token
+name, protocol category, or discovered contract address is not evidence. A contract discovered
+during inventory is not in scope merely because it exists.
+
+### T2 — Select the primary track
+
+1. **Track A is eligible** when an in-scope value-moving consumer reads a pool/reserve/share/
+   tick/NAV-derived valuation, the input is attacker-mutable at plausible cost, and value can be
+   extracted through that consumer.
+2. **Track B is eligible** when a reachable in-scope entrypoint or sequence can break a required
+   invariant/assumption and the protocol path itself moves, mints, burns, locks, or dilutes value.
+3. **Only one track is eligible:** it becomes the primary track. Record the other as “no candidate
+   yet” and do not deep-dive it.
+4. **Both tracks are eligible:** choose the primary track by the cheapest discriminating fork
+   probe, verified source availability, and size/attainability of the value sink. Keep the other
+   track's candidates in a deferred backlog. An explicit user priority sequences that eligible
+   track first; it does not override eligibility or waive closeout. If the priority track fails
+   eligibility, record the negative closeout evidence and record the switch to the eligible track
+   before proceeding.
+5. **Neither track is eligible:** complete the inventory/triage record and report a negative
+   result. Do not invent a track, deep-dive unrelated contracts, or expand scope without explicit
+   permission.
+
+### T3 — Scope and adjacency gate
+
+- **In scope:** target contracts and assets, plus any contract that directly consumes target
+  state/valuation/value or is explicitly named in scope.
+- **Adjacent / peripheral:** governance, staking/reward/incentive, vesting, routing, periphery,
+  external integrations, and other contracts merely discovered during inventory.
+- A peripheral contract is promoted only after a written value-flow/call-path link shows either:
+  - it consumes a target valuation/state and moves value (Track A), or
+  - a reachable target value path touches it or it can move target/user value (Track B).
+- Do not start deep bytecode reverse-engineering or contract analysis on an adjacent contract
+  before that link is documented. Mark it adjacent/deferred and continue the selected track.
+- Completing an address inventory is not scope expansion.
+
+### T4 — Track closeout and switching
+
+Before switching tracks, close the current primary track with:
+
+- completed worksheet rows for in-scope paths;
+- probes run and result;
+- outcome: confirmed candidate, blocked with exact blocker, rejected with economics, or no
+  candidate;
+- the reason to switch and any deferred candidates being promoted.
+
+If the user sets a track priority, finish that track's closeout first and report it explicitly.
+Do not silently switch tracks or label adjacent work as work on the priority track. Allow a
+switch when:
+
+- the primary/priority track is closed;
+- a deferred-track candidate has a strictly stronger, directly reachable value flow;
+- a documented blocker or time/cost cap prevents further progress on the primary track.
+
+Record every switch and the evidence that justified it.
+
+### T5 — Triage record
+
+Keep a short visible triage record throughout the audit:
+
+- **Primary track:** A or B
+- **Top candidate path / evidence**
+- **Deferred candidates:** other track, or none
+- **Switch condition / current status**
+- **Closeout result** when a track is completed or paused
+
+A negative primary-track result is a valid outcome. Do not turn a deferred/adjacent contract into
+a candidate just to avoid reporting “no finding.”
 
 ---
 
@@ -198,14 +286,23 @@ See [`BOUNDARIES.md`](BOUNDARIES.md) for the promotion/demotion rules and exampl
     claim, liquidation, or accounting path is a valid value sink when it can transfer, mint, or
     destroy protocol/user value. Do not reject a direct logic/code exploit solely because no
     external oracle, vault, or lending market consumes the affected state.
+14. **Triage before depth.** Select the primary track from code-level candidate evidence, not
+    protocol labels or a fixed default. Breadth covers both tracks; deep-dive one at a time. User
+    priority sequences eligible tracks and requires a closeout before switching.
+15. **Scope and adjacency gate.** Only target contracts and verified direct consumers/value paths
+    are in scope. Do not treat discovered peripheral contracts as in scope or deep-decompile them
+    until a written value-flow link connects them to target valuation or a reachable target value
+    path. Inventory completeness is not scope expansion.
 
 ---
 
 ## Mandatory workflow
 
-Run the steps in order. Breadth (inventory + worksheets) comes before deep-diving any
-adapter, consumer, or single function. Complete the valuation worksheet for Track A and the
-entrypoint/invariant worksheet for Track B; a target may have candidates on both tracks.
+Run the steps in order. Breadth (inventory + triage + candidate worksheets) comes before
+deep-diving any adapter, consumer, or function. Step 0 builds inventory for both tracks, Step 0T
+selects the primary track from path-level evidence, and Step 1 completes the primary-track
+worksheet while keeping deferred-track candidates in a lightweight backlog. Complete the deferred
+worksheet before switching tracks or when a combined-factor probe requires it.
 
 ### Step 0 — Scope and inventory
 
@@ -239,7 +336,19 @@ Before deep analysis, list:
 Output: a compact inventory table (contract → role; entrypoint → what value moves; asset/
 market → valuation source → live state; state/control surface → invariant at risk).
 
-### Step 1 — Build the valuation and entrypoint worksheets (mandatory first pass)
+### Step 0T — Protocol triage gate (mandatory before deep dive)
+
+Apply the Protocol Triage Gate above. Produce the path-level triage table, select the primary
+track, record deferred candidates and the switch condition, and mark discovered peripheral
+contracts as adjacent unless a written value-flow link promotes them. Do not begin Step 1 deep
+analysis or bytecode reverse-engineering until the triage record exists. A priority instruction
+from the user sequences an eligible track; it does not replace triage evidence.
+
+### Step 1 — Build the primary-track valuation and entrypoint worksheets (mandatory first pass)
+
+Complete the worksheet for the selected primary track first. Fill the other worksheet at backlog
+depth (entrypoint/consumer list and candidate hypotheses) until a switch or combined-factor
+requirement is recorded.
 
 #### Valuation-surface worksheet (Track A)
 
@@ -310,9 +419,13 @@ Rules for the worksheet:
   mint, burn, withdraw, lock, dilute, or misprice protocol/user value, it is a Track B
   candidate. The entrypoint itself is the value-moving sink.
 
-### Step 2 — Trace and stress-test every valuation source and logic path
+### Step 2 — Trace and stress-test the primary track
 
-For each valuation source in the worksheet:
+Deep-dive the selected primary track first. For deferred-track candidates, run only the probes
+needed to decide a switch or test an explicit combined factor, and update the triage record if
+the evidence changes.
+
+For each valuation source in the primary Track A worksheet:
 
 - Classify it as one or more cards `S01`–`S08` (see [`patterns/README.md`](patterns/README.md)).
 - Verify **identity and normalization:** asset matches the pool/feed; token0/token1 order;
@@ -339,7 +452,7 @@ For each valuation source in the worksheet:
   required for any factor that depends on on-chain balances, supply, reserves, ticks, or
   cached state. Analytic reading alone is not enough.
 
-For each entrypoint and invariant on Track B, stress-test:
+For each entrypoint and invariant in the primary Track B worksheet, stress-test:
 
 - **Authorization and reachability:** who can call it, through which proxy/inherited path,
   what initialization/role checks run, and whether an alternate route reaches the same state.
@@ -360,8 +473,10 @@ For each entrypoint and invariant on Track B, stress-test:
 
 ### Step 3 — Run all pattern passes
 
-Read the relevant cards and run their invariants, code signals, and audit questions against
-the target. Cover all of `S01`–`S09`; do not stop after the first match.
+Read the relevant cards and run their invariants, code signals, and audit questions against the
+target. Screen all of `S01`–`S09` during triage; deep-run the cards for the primary track and
+relevant combined factors, keeping other-track candidates in the deferred backlog. Do not stop
+after the first match.
 
 - Track A source cards: `S01` AMM reserves/quotes; `S02` reserve-derived LP valuation;
   `S03` StableSwap; `S04` CL `slot0`; `S05` share/NAV/donation; `S06` weighted/index
@@ -460,6 +575,8 @@ Minimum PoC requirements:
 
 For every confirmed finding, report:
 
+- **Triage context:** primary track, verified candidate path/evidence, deferred-track
+  candidates, and any recorded switch or closeout status.
 - **Cards and evidence IDs:** `S01`–`S09`, `EV-xx` (mapping only in `SOURCES.md`).
 - **Value-moving path and equation:** for Track A, the exact consumer function, token flow,
   and recognized-value formula, including any protocol-owned or third-party assets the
@@ -483,6 +600,10 @@ For every confirmed finding, report:
   safe arithmetic/rounding, balance-delta token accounting, invariant assertions, and
   state-machine/limit repair.
 
+For a closed negative primary track, report the triage record and closeout evidence. A negative
+result is valid and does not require opening a deferred track without recording the switch and its
+justification.
+
 Do not include incident names, historical dates, transaction hashes, attacker addresses,
 loss amounts, or reproduction PoCs in operational findings. Cite `EV-xx` and source file/
 function evidence instead.
@@ -495,7 +616,8 @@ Before spending time on a deep PoC, answer these five questions:
 
 1. **What exact line moves value?** On Track A, name the consumer function and equation. On
    Track B, name the vulnerable entrypoint(s), state sequence, and broken invariant. If you
-   cannot, stop and complete the appropriate worksheet.
+   cannot, stop and complete the primary-track worksheet; if the candidate comes from the
+   deferred track, record the switch evidence in the triage record first.
 2. **What exact state variable, guard, invariant, or assumption can I move or violate?** If it
    is an independent feed, admin-only, or time-averaged with real manipulation cost, move to
    the boundary note; if a logic path is reachable, record the exact guard/state transition.

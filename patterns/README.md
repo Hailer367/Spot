@@ -23,17 +23,21 @@ source patterns or direct target invariants.
 
 ## How to use these cards
 
-1. Read [`../AGENTS.md`](../AGENTS.md). Complete the valuation-surface worksheet for Track A
-   and the entrypoint/invariant worksheet for Track B before deep-diving an adapter or function.
-2. Use the selector below to pick candidate cards; read only the relevant cards first.
+1. Read [`../AGENTS.md`](../AGENTS.md) and run the Protocol Triage Gate. Screen both tracks,
+   select the primary track from code-level value-flow evidence, complete its worksheet first,
+   and keep the other track as a deferred backlog until a recorded switch/closeout.
+2. Use the selector below to screen candidate cards during triage and deep-run the cards for the
+   primary track plus relevant combined factors; read only the cards you need first.
 3. For Track A candidates, write the exact consumer equation from code, identify the lowest-level
    manipulable input, and test the invariant against source and live fork state. For Track B
    candidates, write the vulnerable entrypoint sequence, broken invariant, and value-moving sink
    (the protocol path itself is enough; no external consumer is required).
-4. For every candidate, attempt the flash-loan sequence in
-   [`../FLASH_LOAN_ATTACK.md`](../FLASH_LOAN_ATTACK.md) and complete the profitability math.
+4. For every primary-track candidate (or recorded discriminating probe), attempt the flash-loan
+   sequence in [`../FLASH_LOAN_ATTACK.md`](../FLASH_LOAN_ATTACK.md) and complete the profitability
+   math.
 5. Evaluate combinations; do not reject a factor just because it is not profitable alone or
-   because it lacks an external valuation consumer.
+   because it lacks an external valuation consumer. Promote a deferred-track candidate only by
+   recording the switch evidence in the triage record.
 
 ## Fast selector
 

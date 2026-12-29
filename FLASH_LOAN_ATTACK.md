@@ -1,7 +1,8 @@
 # Flash-Loan-First Atomic Attack Guide
 
-Use this guide after the Track A valuation-surface worksheet or the Track B entrypoint/invariant
-worksheet in [`AGENTS.md`](AGENTS.md) has identified a value-moving path:
+Use this guide after the Protocol Triage Gate in [`AGENTS.md`](AGENTS.md) has selected a primary
+track and that track's worksheet (the Track A valuation-surface worksheet or the Track B
+entrypoint/invariant worksheet) has identified a value-moving path:
 
 - **Track A (valuation manipulation):** a value-moving consumer and a manipulable DEX-reserve,
   pool-derived, share/NAV, or tick input.
@@ -205,8 +206,8 @@ wrapper in the proof.
 
 ## 3. Attack templates by card
 
-Run these against the candidate found in the worksheet; detailed audit questions and code signals
-are in the corresponding card.
+Run these against the primary-track candidate found in the worksheet (or a candidate promoted by
+a recorded switch); detailed audit questions and code signals are in the corresponding card.
 
 ### `S01` / `S07` — Spot reserves, quotes, and venue selection
 
@@ -1030,8 +1031,8 @@ sequence that needs no valuation manipulation still must be proven atomic or exp
 ## 8. PoC completion checklist
 
 - [ ] Fork block pinned and source/config verified against deployed bytecode.
-- [ ] Appropriate Track A valuation worksheet or Track B entrypoint/invariant worksheet complete;
-      direct logic/code candidates name the broken invariant and value-moving sink.
+- [ ] Triage record and the primary-track worksheet are complete; any switch is recorded with its
+      justification. Direct logic/code candidates name the broken invariant and value-moving sink.
 - [ ] Venue inventory covers asset-holder sweep and pairwise pools, singleton/multi-pool
       managers, vault lenders, periphery wrappers, and flash-accounting/swap-callback paths for
       both manipulation and exit assets; ruled-out venues list balances and reasons. If no flash
