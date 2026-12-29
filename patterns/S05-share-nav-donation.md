@@ -444,8 +444,10 @@ permanently stuck.
 
 ## False positives / kill criteria
 
-- **No value-moving consumer:** a manipulable share price that is only displayed or used in
-  an off-chain UI is not a finding.
+- **No value-moving consumer (for this valuation card):** a manipulable share price that is only
+  displayed or used in an off-chain UI is not a finding here. If the vault/receipt entrypoint
+  itself has an accounting, rounding, callback, or access bug that moves value, evaluate it under
+  [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **Internal accounting ignores donations:** if `totalAssets` is storage-accounted and updates
   only on mint/burn/reward realization, a direct transfer does not move the rate; record the
   probe result and pivot to other legs.

@@ -404,10 +404,12 @@ and use share accounting that cannot be manipulated by a single-token value extr
 - **External TWAP does not sanitize internal accounting.** The single-token extrapolation can
   be wrong even when the token's external TWAP price is robust; the bug is in the internal
   balance/weight/value-estimate combination.
-- **Pool logic vs spot manipulation:** pure weight math with no market-state input is outside
-  the core if it cannot be linked to a reserve/quote or value-moving share path. Here it is in
-  scope because internal balances/weights directly set share redemption value and the value
-  estimate is coupled to market pricing/TWAP.
+- **Pool logic vs spot manipulation:** pure weight math with no market-state input is not this
+  valuation card; if it can still move share value, mint/burn claims, bypass a limit, or otherwise
+  transfer protocol/user value directly, evaluate it under
+  [`S09`](S09-logic-code-and-invariant-abuse.md). Here `S06` is in scope because internal
+  balances/weights directly set share redemption value and the value estimate is coupled to market
+  pricing/TWAP.
 - **Other weighted pools:** if a pool uses recorded balances but mints/burns exactly pro-rata
   against those records without a permissionless value estimate or uncapped weight change,
   evaluate whether a donation/sync or single-sided swap can still skew value before opening this

@@ -383,8 +383,9 @@ deviation exceeds a bound.
   the minimum is actually reachable by an attacker and whether the quote still moves within it.
 - **Route is not attacker-controlled and all hops are deep:** fixed path does not imply
   vulnerability if every hop has real liquidity and the quote cannot be pushed profitably.
-- **No value-moving consumer:** a thin-pair quote used only for display or slippage hints is not
-  a finding.
+- **No value-moving consumer (for this valuation card):** a thin-pair quote used only for display
+  or slippage hints is not a finding here. A direct logic/code exploit that does not need a
+  consumer is covered by [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **Consumer rejects arbitrary assets/markets:** if only admin-allowlisted assets and pairs are
   accepted, an attacker cannot introduce a fake LP or new pair; still test the allowed pairs for
   depth/manipulation.

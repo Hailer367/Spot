@@ -294,8 +294,10 @@ the full holdings without modeling its own price impact.
 
 - **Virtual price is invariant-only under the proposed move:** a plain swap changes pool
   imbalance but not `get_virtual_price`; record that test and pivot to wrappers.
-- **One-coin quote is used only for display or slippage hints:** a value-moving consumer must
-  trust it.
+- **One-coin quote is used only for display or slippage hints:** for this valuation card a
+  value-moving consumer must trust it. If the pool's own accounting/entrypoints have a direct
+  logic or invariant flaw, evaluate it under
+  [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **The quote change is too small relative to cost:** `calc_withdraw_one_coin` may move only
   slightly for the strategy's LP amount, or the pool depth may make the round trip expensive.
 - **Deposit guard covers all paths:** a checkpoint/tolerance may prevent profitable mint/redeem
@@ -310,8 +312,10 @@ the full holdings without modeling its own price impact.
 ## Boundary notes
 
 - **Read-only reentrancy:** a pool's `get_virtual_price` or quote may be transiently wrong
-  during a liquidity removal callback while the attacker holds ETH/tokens. Include only if a
-  consumer reads the pool state during that callback and value moves through that path.
+  during a liquidity removal callback while the attacker holds ETH/tokens. Include under `S03`
+  when a consumer reads the pool state during that callback and value moves through that path;
+  also check [`S09`](S09-logic-code-and-invariant-abuse.md) when a value-moving protocol
+  entrypoint itself trusts transient state during the callback.
 - **Metapools/base pools:** a metapool `lp_price()` can inherit base-pool virtual price or
   rates; trace one level down rather than stopping at the outer pool.
 - **Donation to pool vs wrapper:** verify whether `balances()` is internal accounting or raw

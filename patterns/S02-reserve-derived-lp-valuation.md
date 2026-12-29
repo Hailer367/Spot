@@ -272,8 +272,10 @@ depth/canonical factory, and model share price with manipulation-resistant exit 
 
 ## False positives / kill criteria
 
-- **LP price is informational only:** no consumer, collateral, reward, or redemption uses
-  it.
+- **LP price is informational only:** no consumer, collateral, reward, or redemption uses it.
+  For this valuation card that is a rejection; a direct logic/accounting exploit in the LP
+  mint/burn/redeem or pool entrypoint is still covered by
+  [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **Donation is unrecoverable and consumer cap is low:** `L * (s/S) < 1` and no bad-debt
   or accounting amplification; quantify and reject.
 - **Supply concentrated such that attacker cannot acquire LP shares** or LP is locked/

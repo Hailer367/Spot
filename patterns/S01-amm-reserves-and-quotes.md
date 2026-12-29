@@ -213,7 +213,9 @@ or caps/limits that make manipulation unprofitable.
 
 ## False positives / kill criteria
 
-- **No value-moving consumer:** a view quote that no contract trusts is informational.
+- **No value-moving consumer (for this valuation card):** a view quote that no contract trusts is
+  informational. A direct logic/code exploit in the protocol entrypoint itself is covered by
+  [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **Unprofitable depth:** moving the canonical pool enough to change payout costs more than
   the maximum extractable value (including fees and exit liquidity).
 - **No atomic path and no staged path:** e.g., consumer uses a long TWAP with real

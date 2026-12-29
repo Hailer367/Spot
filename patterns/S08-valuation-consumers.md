@@ -3,8 +3,12 @@
 **Core pattern:** A distorted spot/DEX-reserve valuation is only a finding when a **consumer**
 moves real value using it. This card maps the valuation input to the payout function and checks
 the haircuts, caps, supply share, recoverability, and available liquidity that determine whether
-the manipulation is profitable. A manipulable input with no consumer, no amplification, or
-extraction below cost is a hypothesis or rejection—not a finding.
+the manipulation is profitable. For this valuation card, a manipulable input with no consumer, no
+amplification, or extraction below cost is a hypothesis or rejection—not a finding. If no external
+consumer exists but the protocol's own entrypoint/sequence moves, mints, burns, withdraws, or
+dilutes value by violating an invariant, evaluate it under
+[`S09`](S09-logic-code-and-invariant-abuse.md); the vulnerable protocol path is itself a valid
+value sink.
 
 **Evidence mapping:** `EV-01`–`EV-10`. See [`../SOURCES.md`](../SOURCES.md).
 

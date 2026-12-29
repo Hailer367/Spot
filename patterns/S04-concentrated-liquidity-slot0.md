@@ -332,8 +332,10 @@ slippage checks cover the **share count**, not only pool mint parameters.
   kill criterion if protocol-owned assets were deployed at the distorted quote and can be
   acquired through a reverse swap or post-trigger market; only treat it as blocking when every
   realization path requires the locked receipt.
-- **Share price is not consumed:** an internal deposit/withdraw path with no profitable round
-  trip and no external consumer is not a finding.
+- **Share price is not consumed:** for this valuation card, an internal deposit/withdraw path
+  with no profitable round trip and no external consumer is not a finding. If deposit/withdraw
+  itself has a logic, accounting, rounding, or callback bug that moves value, evaluate it under
+  [`S09`](S09-logic-code-and-invariant-abuse.md).
 - **Spot deviation guard blocks the move:** a meaningful TWAP/deviation check may make the
   required price move revert or cost more than extraction.
 
