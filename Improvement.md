@@ -15,6 +15,11 @@ The goal has two halves:
    with **general** fixes that cover other protocols too. Every improvement must be
    protocol-agnostic; never tailor a fix to the specific protocol, exploit, or asset involved.
 
+**Success criterion:** the end goal is to make the audit playbook good enough that an AI can
+find spot / DEX-reserve price manipulation exploits on arbitrary protocols **within 30 minutes
+(or otherwise in a short time)**. Every change to the playbook should move toward that faster,
+reliable discovery.
+
 ---
 
 ## Phase 1 — Build the test environment (setup)
@@ -77,3 +82,5 @@ After the 30 minutes are up (or the exploit is found):
    needed).
 3. **All improvements must be general**: they must apply across other protocols and
    situations, not just to the specific protocol/exploit type tested.
+4. **Prioritize speed of discovery**: improvements should shorten the time needed to locate
+   the exploit and keep the audit within the 30-minute (or short-time) target.
